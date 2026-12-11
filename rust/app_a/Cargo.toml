@@ -1,0 +1,17 @@
+[package]
+name = "wheel-app-a"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+firmware = ["wheel-platform/app-hw"]
+
+[dependencies]
+wheel-contract.workspace = true
+wheel-proto.workspace = true
+wheel-collector.workspace = true
+wheel-platform.workspace = true
+cortex-m.workspace = true
+cortex-m-rt.workspace = true

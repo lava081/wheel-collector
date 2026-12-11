@@ -1,0 +1,6 @@
+[build]
+target = "thumbv7m-none-eabi"
+target-dir = "../build/rust-target"
+
+[target.thumbv7m-none-eabi]
+rustflags = ["-C", "target-cpu=cortex-m3", "-C", "link-arg=--nmagic", "-C", "link-arg=-Tlink.x"]

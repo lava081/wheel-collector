@@ -1,0 +1,20 @@
+[package]
+name = "wheel-platform"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+firmware = ["dep:stm32-metapac", "dep:stm32-usbd", "dep:usb-device", "dep:usbd-serial"]
+boot-hw = ["firmware"]
+app-hw = ["firmware"]
+
+[dependencies]
+wheel-contract.workspace = true
+cortex-m.workspace = true
+cortex-m-rt.workspace = true
+stm32-metapac = { workspace = true, optional = true }
+stm32-usbd = { workspace = true, optional = true }
+usb-device = { workspace = true, optional = true }
+usbd-serial = { workspace = true, optional = true }

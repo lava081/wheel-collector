@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = ["proto", "contract", "collector", "platform", "boot", "app_a"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.94"
+
+[workspace.dependencies]
+wheel-proto = { path = "proto" }
+wheel-contract = { path = "contract" }
+wheel-collector = { path = "collector" }
+wheel-platform = { path = "platform" }
+cortex-m = { version = "=0.7.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "=0.7.5"
+stm32-metapac = { version = "=21.0.0", default-features = false, features = ["stm32f103c8", "pac", "rt"] }
+stm32-usbd = "=0.8.0"
+usb-device = "=0.3.3"
+usbd-serial = "=0.2.2"
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = 2
+
+[profile.dev]
+panic = "abort"

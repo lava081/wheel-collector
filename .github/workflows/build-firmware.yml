@@ -1,0 +1,266 @@
+name: Build Wheel Collector Firmware
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/build-firmware.yml'
+      - 'rust/**'
+      - 'protocol/**'
+      - 'tools/**'
+      - 'udev/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  check-and-lint:
+    name: Protobuf Contract, Unit Tests & Strict Clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      short_sha: ${{ steps.meta.outputs.short_sha }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Resolve firmware version and release tag
+        id: meta
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 - << 'PY'
+          import pathlib, tomllib
+          data = tomllib.loads(pathlib.Path("rust/Cargo.toml").read_text())
+          print(data["workspace"]["package"]["version"])
+          PY
+          )
+          SHORT_SHA="${GITHUB_SHA::7}"
+          RELEASE_TAG="${VERSION}-${SHORT_SHA}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Rust 1.94.0 toolchain and Cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.rustup/toolchains/1.94.0-x86_64-unknown-linux-gnu
+            ~/.rustup/update-hashes
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: wheel-rust-1.94.0-deps-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
+          restore-keys: |
+            wheel-rust-1.94.0-deps-
+
+      - name: Install pinned Rust 1.94.0 toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.94.0 --profile minimal --target thumbv7m-none-eabi --component rustfmt,clippy
+
+      - name: Verify Protobuf contract, formatting, unit tests, and strict Clippy
+        run: |
+          set -euo pipefail
+          python3 rust/proto/tools/generate.py --check
+          ./rust/cargo.sh fmt --all -- --check
+          ./rust/cargo.sh test --locked --target x86_64-unknown-linux-gnu --workspace --lib
+          ./rust/cargo.sh clippy --locked --target x86_64-unknown-linux-gnu --workspace --lib -- -D warnings
+          ./rust/cargo.sh clippy --locked -p wheel-boot --features firmware -- -D warnings
+          ./rust/cargo.sh clippy --locked -p wheel-app-a --features firmware -- -D warnings
+          python3 tools/wheel_query_cli.py --self-test
+
+  build-boot:
+    name: Build Bootloader ELF
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Cache compiled wheel-boot.elf
+        id: cache-boot
+        uses: actions/cache@v6
+        with:
+          path: build/out/wheel-boot.elf
+          key: wheel-boot-elf-v1-${{ hashFiles('rust/Cargo.toml', 'rust/Cargo.lock', 'rust/rust-toolchain.toml', 'rust/.cargo/config.toml', 'rust/build.rs', 'rust/cargo.sh', 'rust/linker/boot.x', 'rust/contract/**', 'rust/platform/Cargo.toml', 'rust/platform/src/**', 'rust/boot/**') }}
+
+      - name: Restore Rust 1.94.0 toolchain and Cargo registry
+        if: steps.cache-boot.outputs.cache-hit != 'true'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.rustup/toolchains/1.94.0-x86_64-unknown-linux-gnu
+            ~/.rustup/update-hashes
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: wheel-rust-1.94.0-deps-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
+          restore-keys: |
+            wheel-rust-1.94.0-deps-
+
+      - name: Install pinned Rust 1.94.0 toolchain
+        if: steps.cache-boot.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.94.0 --profile minimal --target thumbv7m-none-eabi
+
+      - name: Build wheel-boot.elf
+        if: steps.cache-boot.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          ./rust/cargo.sh build --locked --release -p wheel-boot --features firmware
+          mkdir -p build/out
+          cp build/rust-target/thumbv7m-none-eabi/release/wheel-boot build/out/wheel-boot.elf
+
+      - name: Upload wheel-boot.elf artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: elf-wheel-boot
+          path: build/out/wheel-boot.elf
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
+
+  build-app-a:
+    name: Build APP_A ELF
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Restore Rust 1.94.0 toolchain and Cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.rustup/toolchains/1.94.0-x86_64-unknown-linux-gnu
+            ~/.rustup/update-hashes
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: wheel-rust-1.94.0-deps-${{ hashFiles('rust/rust-toolchain.toml', 'rust/Cargo.lock') }}
+          restore-keys: |
+            wheel-rust-1.94.0-deps-
+
+      - name: Install pinned Rust 1.94.0 toolchain
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.94.0 --profile minimal --target thumbv7m-none-eabi
+
+      - name: Build wheel-app-a.elf
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 - << 'PY'
+          import pathlib, tomllib
+          data = tomllib.loads(pathlib.Path("rust/Cargo.toml").read_text())
+          print(data["workspace"]["package"]["version"])
+          PY
+          )
+          SHORT_SHA="${GITHUB_SHA::7}"
+          WHEEL_BUILD="wheel-collector-${VERSION}-${SHORT_SHA}" \
+            ./rust/cargo.sh build --locked --release -p wheel-app-a --features firmware
+          mkdir -p build/out
+          cp build/rust-target/thumbv7m-none-eabi/release/wheel-app-a build/out/wheel-app-a.elf
+
+      - name: Upload wheel-app-a.elf artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: elf-wheel-app-a
+          path: build/out/wheel-app-a.elf
+          compression-level: 0
+          overwrite: true
+          if-no-files-found: error
+
+  audit-and-release:
+    name: ELF Audit, Reset Emulation & Publish Release
+    needs:
+      - check-and-lint
+      - build-boot
+      - build-app-a
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Cache Python ELF Reset emulation environment
+        id: cache-pyaudit
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/wheel-pyaudit-venv
+          key: wheel-pyaudit-ubuntu2404-v1
+
+      - name: Prepare Python ELF Reset emulation environment
+        if: steps.cache-pyaudit.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          python3 -m venv ~/.cache/wheel-pyaudit-venv
+          ~/.cache/wheel-pyaudit-venv/bin/pip install --quiet --disable-pip-version-check pyelftools==0.31 unicorn==2.1.1
+
+      - name: Download parallel ELF artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: elf-*
+          path: build/release-assets
+          merge-multiple: true
+
+      - name: Audit ELF layout, Unicorn Reset emulation, and CLI preflight
+        run: |
+          set -euo pipefail
+          ~/.cache/wheel-pyaudit-venv/bin/python rust/platform/audit_elf.py \
+            --elf-dir build/release-assets \
+            --image boot \
+            --image app-a
+
+          ~/.cache/wheel-pyaudit-venv/bin/python rust/platform/startup_audit.py \
+            --elf-dir build/release-assets \
+            --image boot \
+            --image app-a
+
+          python3 tools/wheel_flash_factory.py --boot build/release-assets/wheel-boot.elf
+          python3 tools/wheel_boot_cli.py plan --slot A --image build/release-assets/wheel-app-a.elf
+
+      - name: Publish ELF files directly to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ needs.check-and-lint.outputs.release_tag }}"
+          VERSION="${{ needs.check-and-lint.outputs.version }}"
+          ASSETS=(
+            build/release-assets/wheel-boot.elf
+            build/release-assets/wheel-app-a.elf
+          )
+          SHA_LINES=$(cd build/release-assets && sha256sum wheel-boot.elf wheel-app-a.elf)
+          NOTES=$(cat <<EOF
+          Automated CI build for commit \`${GITHUB_SHA}\` (firmware version \`${VERSION}\`).
+
+          ### Firmware ELF Images (LCKFB DiKuoXing STM32F103C8T6)
+          - \`wheel-boot.elf\`: Type-C USB CDC-ACM Bootloader (\`0x08000000\`, 24 KiB partition; flash once via \`tools/wheel_flash_factory.py --boot wheel-boot.elf --flash\`).
+          - \`wheel-app-a.elf\`: Dual-channel wheel speed & 12V supply collector \`APP_A\` (\`0x08006000\`, 40 KiB partition; update over Type-C USB CDC via \`tools/wheel_boot_cli.py flash --slot A --image wheel-app-a.elf\`).
+
+          ### SHA-256
+          \`\`\`text
+          ${SHA_LINES}
+          \`\`\`
+          EOF
+          )
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ASSETS[@]}" --clobber
+            gh release edit "${TAG}" --draft=false --latest --notes "${NOTES}"
+          else
+            gh release create "${TAG}" "${ASSETS[@]}" \
+              --target "${GITHUB_SHA}" \
+              --title "${TAG}" \
+              --notes "${NOTES}" \
+              --latest
+          fi

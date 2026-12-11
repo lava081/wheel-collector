@@ -1,0 +1,15 @@
+[package]
+name = "wheel-boot"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+default = []
+firmware = ["wheel-platform/boot-hw"]
+
+[dependencies]
+wheel-contract.workspace = true
+wheel-platform.workspace = true
+cortex-m.workspace = true
+cortex-m-rt.workspace = true

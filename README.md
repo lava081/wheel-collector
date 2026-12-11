@@ -1,0 +1,90 @@
+# wheel-collector
+
+基于 **立创·地阔星（`LCKFB-DKX-STM32F103C8T6`）** 核心板的双通道车规两线制电流环轮速与 12V 供电电压采集固件（Rust `no_std`，`Boot / APP_A` 双分区，板载 Type-C 原生 USB CDC-ACM `wire_v3` 主动查询协议）。
+
+## 核心特性
+
+- **职责精简与主动查询**：承袭 `H743_Localization_Fusion_CAN` 的 `wire_v3`（COBS + CRC-32C + `no_std` Protobuf）事务模型，裁剪全部 GNSS/IMU/CAN 模块，专职提供上位机按需轮询的 **双通道前轮速度（`WHEEL_SAMPLE_REQ/22 -> WHEEL_SAMPLE/23`）** 与 **12V 输入电压（`POWER_SAMPLE_REQ/20 -> POWER_SAMPLE/21`）**。
+- **硬件级 `1 μs` 脉宽方向解码 + 滑动窗口 M/T 测速**：外置双路开集比较器 `LMV393` 构成带迟滞的施密特整形前端，接入 STM32F103 `TIM2_CH1 (PA0)` 与 `TIM3_CH1 (PA6)` 硬件 PWM 双沿输入捕获，精准识别正反转脉宽（短脉冲 `50..=130 μs`、长脉冲 `140..=230 μs`，连续 3 脉冲锁存方向）并在 `100 ms` 滑动时间窗内以纯 64 位定点/单精度完成无 FPU 低延迟测速。
+- **量产级单条 `udev` 统一枚举**：`Boot` 与 `APP_A` 固化完全相同的 USB 描述符（`0483:5740`，`product="wheel-collector"`，固定 `serial="wheel-collector-v1"`），真 96-bit 芯片 UID 仅通过 Protobuf `HELLO.device_uid` 上报；单条 `udev/99-wheel-collector.rules` 即可将任意批次核心板在任意 USB 口统一固定为 `/dev/wheel_collector`。
+- **`Boot / APP_A` 双分区与零工具链在线升级**：`Boot`（`24 KiB`）校验尾部 `32 B` 提交清单与整包 CRC-32C，`APP_A`（`40 KiB`）支持 `BOOT_ENTER_REQ (249)` 免按键热切回 `Boot` 并通过纯 Python 3 标准库脚本直接解析 `.elf` 在线刷写。
+- **自动化 GitHub Actions 编译、审计与发版**：每次推送 `main` 并行完成协议一致性检查、宿主机单元测试、双目标 `clippy -D warnings`、ELF 段/中断向量静态边界审计、Unicorn Cortex-M3 `Reset -> main` 启动仿真，并自动发布 `wheel-boot.elf` 与 `wheel-app-a.elf` 到 GitHub Releases。
+
+## 硬件引脚与前端电路
+
+| 功能 | 核心板引脚 | STM32F103 外设 | 前端电路参数 |
+| --- | --- | --- | --- |
+| 板载上位机通信 | 板载 `Type-C`（`PA11` / `PA12`） | 原生 `USB FS` (`CDC-ACM`) | 直连板载 Type-C（启动时固件拉低 `PA12` `20 ms` 触发主机自动重枚举） |
+| 左前轮电流环脉冲输入 | `PA0` | `TIM2_CH1` + `CH2`（`1 MHz` 硬件双沿捕获） | `100 Ω \|\| 10 nF` 采样，`LMV393`（`+3.3V` 供电，输出 `2.2 kΩ` 上拉至 `3.3V`，`V_TH+ = 1.081 V` / `V_TH- = 0.922 V`） |
+| 右前轮电流环脉冲输入 | `PA6` | `TIM3_CH1` + `CH2`（`1 MHz` 硬件双沿捕获） | 同左前轮（`LMV393` 另一通道） |
+| 12V 供电电压监测 | `PB0` | `ADC1_IN8` + 内部 `ADC1_IN17 (VREFINT)` | `100 kΩ / 10 kΩ`（`11:1` 分压）`\|\| 100 nF` 滤波，注意使用独立无板载 LED 的 `PB0` |
+| 运行/连接状态指示 | `PC13` | `GPIOC_13` | 核心板板载低电平点亮 LED（USB CDC 打开 DTR 时常亮） |
+
+## Flash 双分区布局（STM32F103C8T6 `64 KiB` Flash / `20 KiB` SRAM）
+
+| 分区 | 起始地址 | 容量 | 说明 |
+| --- | --- | --- | --- |
+| `Boot` | `0x0800_0000` | `24 KiB`（24 页 × `1 KiB`） | `wheel-boot.elf`：`H7BL` USB CDC 升级器，正常复位 `1.5 s` 自动校验跳转 `APP_A`，升级请求保持 `30 s` 窗口 |
+| `APP_A` | `0x0800_6000` | `40 KiB`（可链接 `40,928 B` + 尾部 `32 B` 清单） | `wheel-app-a.elf`：`wire_v3` 轮速与 12V 采集固件，清单位于 `0x0800_FFE0 .. 0x0801_0000` |
+
+## 量产部署与日常升级流程（宿主机零编译工具链）
+
+### 1. 安装统一 `udev` 规则（每台工控机执行一次）
+
+```bash
+sudo cp udev/99-wheel-collector.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+插入任意刷写本固件的地阔星核心板 Type-C 口，均稳定枚举为 `/dev/wheel_collector`。
+
+### 2. 拉取最新 GitHub Release 固件产物
+
+```bash
+python3 tools/wheel_release_fetch.py
+```
+
+脚本使用纯 Python 3 标准库下载最新 Release 的 `wheel-boot.elf` 与 `wheel-app-a.elf` 至 `build/releases/<tag>/` 并校验 SHA-256。
+
+### 3. 空片首次烧录 Bootloader（仅出厂执行一次，ST-Link SWD）
+
+```bash
+python3 tools/wheel_flash_factory.py --boot build/releases/<tag>/wheel-boot.elf --flash
+```
+
+仅擦写 `Boot` 分区扇区（严禁 `--chip-erase`），烧录完成后核心板通过 Type-C 直接枚举 `/dev/wheel_collector`。
+
+### 4. 通过 Type-C 在线刷写或升级 `APP_A`
+
+```bash
+python3 tools/wheel_boot_cli.py flash --slot A --image build/releases/<tag>/wheel-app-a.elf
+```
+
+无论当前板卡处于 `Boot` 还是正在运行 `APP_A`，`wheel_boot_cli.py` 均会自动完成 `BOOT_ENTER_REQ -> USB 重枚举 -> BEGIN/DATA/COMMIT -> RUN` 全流程并切入新固件。
+
+### 5. 上位机主动查询轮速与 12V 电压
+
+```bash
+# 单次同时查询轮速与 12V 输入电压（输出 JSON）
+python3 tools/wheel_query_cli.py --mode both --count 1
+
+# 以 20 Hz 连续轮询轮速
+python3 tools/wheel_query_cli.py --mode wheel --count 0 --hz 20
+```
+
+## 本地开发与校验（开发机 / CI）
+
+```bash
+python3 rust/proto/tools/generate.py --check
+./rust/cargo.sh fmt --all -- --check
+./rust/cargo.sh test --locked --target x86_64-unknown-linux-gnu --workspace --lib
+./rust/cargo.sh clippy --locked --target x86_64-unknown-linux-gnu --workspace --lib -- -D warnings
+./rust/cargo.sh clippy --locked -p wheel-boot --features firmware -- -D warnings
+./rust/cargo.sh clippy --locked -p wheel-app-a --features firmware -- -D warnings
+./rust/cargo.sh build --locked --release -p wheel-boot --features firmware
+./rust/cargo.sh build --locked --release -p wheel-app-a --features firmware
+python3 rust/platform/audit_elf.py --image boot --image app-a
+python3 rust/platform/startup_audit.py --image boot --image app-a
+```
+
+协议字段与状态码完整定义见 [`docs/PROTOCOL.md`](docs/PROTOCOL.md)。

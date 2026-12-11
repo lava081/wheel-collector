@@ -1,0 +1,14 @@
+# Unified mass-production udev rule for all STM32F103 wheel-collector boards.
+# Both Boot and APP_A expose identical fixed USB CDC-ACM descriptors:
+#   idVendor  = 0483
+#   idProduct = 5740
+#   product   = wheel-collector
+# Per-chip 96-bit silicon identity is reported inside wire_v3 Protobuf HELLO (device_uid),
+# keeping USB enumeration identical across every board and physical USB port.
+#
+# Install:
+#   sudo cp udev/99-wheel-collector.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+
+ACTION=="add|change", SUBSYSTEM=="usb", ATTR{idVendor}=="0483", ATTR{idProduct}=="5740", ATTR{product}=="wheel-collector", ENV{ID_MM_DEVICE_IGNORE}="1", ENV{ID_MM_CANDIDATE}="0"
+ACTION=="add|change", SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{idProduct}=="5740", ATTRS{product}=="wheel-collector", ENV{ID_MM_PORT_IGNORE}="1", GROUP="dialout", MODE="0660", SYMLINK+="wheel_collector", TAG+="systemd"
