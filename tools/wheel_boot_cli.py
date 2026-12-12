@@ -4,7 +4,7 @@
 Supports:
   - `plan --slot A --image wheel-app-a.elf`: offline ELF32 PT_LOAD & vector validation
   - `info --port /dev/wheel_collector`: query H7BL Bootloader session/layout info
-  - `enter-boot --port /dev/wheel_collector`: send wire_v3 BOOT_ENTER_REQ (249) to APP_A
+  - `enter-boot --port /dev/wheel_collector`: send wire_v2 BOOT_ENTER_REQ (249) to APP_A
   - `flash --slot A --image wheel-app-a.elf --port /dev/wheel_collector`: automatic APP_A -> Boot
     handoff (if running APP_A), erase/program/commit APP_A, and jump into the new APP_A image.
 """
@@ -16,7 +16,6 @@ import fcntl
 import os
 import pathlib
 import select
-import secrets
 import struct
 import sys
 import termios
@@ -39,9 +38,8 @@ OP_COMMIT = 4
 OP_RUN = 5
 OP_ABORT = 6
 
-# wire_v3 kinds for automatic APP_A -> Boot transition
-WIRE_VERSION = 3
-KIND_HELLO = 1
+# wire_v2 kinds for automatic APP_A -> Boot transition
+WIRE_VERSION = 2
 KIND_BOOT_ENTER_REQ = 249
 KIND_BOOT_ENTER_ACK = 250
 
@@ -236,18 +234,6 @@ class RawCdcPort:
 
 
 def encode_h7bl(opcode: int, slot: int, sequence: int, session: int, payload: bytes = b"") -> bytes:
-    hdr = struct.pack(
-        "<4sBBBBIIHI",
-        b"H7BL",
-        1,
-        opcode,
-        slot,
-        0,
-        sequence,
-        len(payload) & 0xFFFF,
-        0,
-        session,
-    )
     # Exact 20-byte header matching contract::Packet::encode:
     # 0..4="H7BL", 4=1, 5=opcode, 6=slot, 7=status(0), 8..12=sequence, 12..14=len(u16), 14..16=0, 16..20=session
     hdr = (
@@ -329,30 +315,25 @@ def probe_h7bl_info(port: RawCdcPort, timeout: float = 0.45) -> dict[str, int] |
     }
 
 
-def encode_boot_enter_req(boot_id: bytes, attempt_seq: int, nonce: bytes) -> bytes:
-    # Protobuf BootEnterReq { required bytes request_nonce = 1; } -> tag (1<<3)|2 = 0x0A, len 16
-    pb_payload = b"\x0a\x10" + nonce
-    hdr = struct.pack("<BB16sI", WIRE_VERSION, KIND_BOOT_ENTER_REQ, boot_id, attempt_seq)
-    raw = hdr + pb_payload + struct.pack("<I", crc32c(hdr + pb_payload))
-    return cobs_encode(raw)
+def encode_boot_enter_req(seq: int) -> bytes:
+    hdr = struct.pack("<BBH", WIRE_VERSION, KIND_BOOT_ENTER_REQ, seq & 0xFFFF)
+    return cobs_encode(hdr + struct.pack("<I", crc32c(hdr)))
 
 
 def try_enter_boot_from_app(port: RawCdcPort, timeout: float = 3.0) -> bool:
     buf = bytearray()
     deadline = time.monotonic() + timeout
-    boot_id = b"\x00" * 16
-    nonce = secrets.token_bytes(15) + b"\x01"
-    attempt_seq = 1
+    seq = 1
     next_send = 0.0
 
     while time.monotonic() < deadline:
         now = time.monotonic()
         if now >= next_send:
             try:
-                port.write_all(encode_boot_enter_req(boot_id, attempt_seq, nonce), timeout=0.5)
+                port.write_all(encode_boot_enter_req(seq), timeout=0.5)
             except OSError:
                 return True
-            attempt_seq += 1
+            seq = (seq + 1) & 0xFFFF
             next_send = now + 0.25
 
         try:
@@ -371,11 +352,11 @@ def try_enter_boot_from_app(port: RawCdcPort, timeout: float = 3.0) -> bool:
                     raw = cobs_decode(enc)
                 except ValueError:
                     continue
-                if len(raw) < 26 or raw[0] != WIRE_VERSION:
+                if len(raw) < 8 or raw[0] != WIRE_VERSION:
                     continue
                 if crc32c(raw[:-4]) != struct.unpack_from("<I", raw, len(raw) - 4)[0]:
                     continue
-                if raw[1] == KIND_BOOT_ENTER_ACK and len(raw) >= 26:
+                if raw[1] == KIND_BOOT_ENTER_ACK:
                     return True
     return False
 

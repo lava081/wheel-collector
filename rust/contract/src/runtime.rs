@@ -1,4 +1,4 @@
-//! Runtime Boot-return transaction and STM32F103 BKP marker ABI.
+//! Runtime Boot-return transaction (deduplicated by wrapping u16 seq) and STM32F103 BKP marker ABI.
 pub const ENTER_KIND: u8 = 249;
 pub const ACK_KIND: u8 = 250;
 pub const TTL_MS: u32 = 500;
@@ -6,9 +6,7 @@ pub const MARKER_MAGIC: u32 = 0x3742_4c52;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BootAck {
-    pub transaction_id: u32,
-    pub boot_id: [u8; 16],
-    pub nonce: [u8; 16],
+    pub seq: u16,
 }
 
 #[derive(Clone, Copy)]
@@ -19,50 +17,39 @@ struct Pending {
 }
 
 pub struct BootEnter {
-    boot_id: [u8; 16],
     pending: Option<Pending>,
-    history: [[u8; 16]; 8],
+    history: [u16; 8],
     used: usize,
     next: usize,
     reset_ready: bool,
 }
 
+impl Default for BootEnter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl BootEnter {
-    pub const fn new(boot_id: [u8; 16]) -> Self {
+    pub const fn new() -> Self {
         Self {
-            boot_id,
             pending: None,
-            history: [[0; 16]; 8],
+            history: [0; 8],
             used: 0,
             next: 0,
             reset_ready: false,
         }
     }
 
-    pub fn accept(
-        &mut self,
-        transaction_id: u32,
-        boot_id: [u8; 16],
-        nonce: [u8; 16],
-        now_ms: u32,
-    ) -> bool {
-        let _ = (boot_id, self.boot_id);
-        if transaction_id == 0
-            || nonce == [0; 16]
-            || self.pending.is_some()
-            || self.history[..self.used].contains(&nonce)
-        {
+    pub fn accept(&mut self, seq: u16, now_ms: u32) -> bool {
+        if self.pending.is_some() || self.history[..self.used].contains(&seq) {
             return false;
         }
-        self.history[self.next] = nonce;
+        self.history[self.next] = seq;
         self.next = (self.next + 1) % 8;
         self.used = self.used.saturating_add(1).min(8);
         self.pending = Some(Pending {
-            ack: BootAck {
-                transaction_id,
-                boot_id: self.boot_id,
-                nonce,
-            },
+            ack: BootAck { seq },
             began: now_ms,
             queued: false,
         });

@@ -155,15 +155,7 @@ jobs:
       - name: Build wheel-app-a.elf
         run: |
           set -euo pipefail
-          VERSION=$(python3 - << 'PY'
-          import pathlib, tomllib
-          data = tomllib.loads(pathlib.Path("rust/Cargo.toml").read_text())
-          print(data["workspace"]["package"]["version"])
-          PY
-          )
-          SHORT_SHA="${GITHUB_SHA::7}"
-          WHEEL_BUILD="wheel-collector-${VERSION}-${SHORT_SHA}" \
-            ./rust/cargo.sh build --locked --release -p wheel-app-a --features firmware
+          ./rust/cargo.sh build --locked --release -p wheel-app-a --features firmware
           mkdir -p build/out
           cp build/rust-target/thumbv7m-none-eabi/release/wheel-app-a build/out/wheel-app-a.elf
 

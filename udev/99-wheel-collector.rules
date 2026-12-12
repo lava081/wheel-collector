@@ -3,8 +3,7 @@
 #   idVendor  = 0483
 #   idProduct = 5740
 #   product   = wheel-collector
-# Per-chip 96-bit silicon identity is reported inside wire_v3 Protobuf HELLO (device_uid),
-# keeping USB enumeration identical across every board and physical USB port.
+# Fixed descriptors keep USB enumeration identical across every board and physical USB port.
 #
 # Install:
 #   sudo cp udev/99-wheel-collector.rules /etc/udev/rules.d/

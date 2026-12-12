@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Host active-query client for `/dev/wheel_collector` (`HELLO`, `WHEEL_SAMPLE`, `POWER_SAMPLE`).
 
-Pure Python 3 stdlib (`termios` + COBS + CRC-32C + wire_v3 Protobuf codec).
-Run `--self-test` for offline wire_v3 round-trip verification in CI.
+Pure Python 3 stdlib (`termios` + COBS + CRC-32C + wire_v2 Protobuf codec).
+Run `--self-test` for offline wire_v2 round-trip verification in CI.
 """
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ import argparse
 import json
 import math
 import pathlib
-import secrets
 import struct
 import sys
 import time
@@ -19,14 +18,17 @@ from typing import Any
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from wheel_boot_cli import DEFAULT_PORT, RawCdcPort, cobs_decode, cobs_encode, crc32c  # noqa: E402
 
-WIRE_VERSION = 3
+WIRE_VERSION = 2
 KIND_HELLO = 1
 KIND_POWER_SAMPLE_REQ = 20
 KIND_POWER_SAMPLE = 21
 KIND_WHEEL_SAMPLE_REQ = 22
 KIND_WHEEL_SAMPLE = 23
 KIND_HELLO_REQ = 24
-ZERO_BOOT_ID = b"\x00" * 16
+
+WHEEL_FLAG_LEFT_VALID = 0x01
+WHEEL_FLAG_RIGHT_VALID = 0x02
+WHEEL_FLAG_DIRECTION_MISMATCH = 0x04
 
 
 def read_varint(buf: bytes, pos: int) -> tuple[int, int]:
@@ -72,108 +74,79 @@ def decode_pb_fields(payload: bytes) -> dict[int, tuple[int, Any]]:
     return fields
 
 
-def parse_build_version(build: str) -> tuple[str | None, str | None]:
-    parts = build.removeprefix("wheel-collector-").split("-", 1)
-    if parts and parts[0].count(".") == 2 and all(seg.isdigit() for seg in parts[0].split(".")):
-        return parts[0], (parts[1] if len(parts) > 1 and parts[1] else None)
-    return None, None
-
-
 def decode_hello(payload: bytes) -> dict[str, Any]:
     f = decode_pb_fields(payload)
-    build = bytes(f[3][1]).decode("ascii", errors="replace")
-    fw_ver, git_sha = parse_build_version(build)
+    version = bytes(f[1][1]).decode("ascii", errors="replace")
     return {
-        "boot_valid": bool(f[1][1]),
-        "device_uid_hex": bytes(f[2][1]).hex(),
-        "build": build,
-        "firmware_version": fw_ver,
-        "git_sha": git_sha,
-        "uart_baud": int(f[4][1]),
-        "tick_hz": int(f[5][1]),
-        "capabilities": int(f[6][1]),
-        "clock_provenance": int(f[7][1]),
-        "init_status": int(f[8][1]),
+        "version": version,
+        "capabilities": int(f[2][1]),
     }
 
 
 def decode_power_sample(payload: bytes) -> dict[str, Any]:
     f = decode_pb_fields(payload)
+    voltage = struct.unpack("<f", f[3][1])[0]
     return {
-        "echo_nonce": bytes(f[1][1]).hex(),
-        "status": int(f[2][1]),
-        "sample_tick_us": int(f[3][1]),
-        "input_voltage_v": round(struct.unpack("<f", f[4][1])[0], 4),
-        "raw_pc1": int(f[5][1]),
-        "raw_ref": int(f[6][1]),
-        "vdda_mv": int(f[7][1]),
-        "resolution_bits": int(f[8][1]),
+        "status": int(f[1][1]),
+        "sample_tick_us": int(f[2][1]),
+        "input_voltage_v": None if math.isnan(voltage) else round(voltage, 4),
+        "vdda_mv": int(f[4][1]),
+        "resolution_bits": int(f[5][1]),
     }
 
 
 def decode_wheel_sample(payload: bytes) -> dict[str, Any]:
     f = decode_pb_fields(payload)
-    left_mps = struct.unpack("<f", f[11][1])[0]
-    right_mps = struct.unpack("<f", f[12][1])[0]
+    left_mps = struct.unpack("<f", f[3][1])[0]
+    right_mps = struct.unpack("<f", f[4][1])[0]
+    flags = int(f[9][1])
     return {
-        "echo_nonce": bytes(f[1][1]).hex(),
-        "status": int(f[2][1]),
-        "counter_epoch": int(f[3][1]),
-        "source_epoch": int(f[4][1]),
-        "sample_tick_us": int(f[5][1]),
-        "window_start_tick_us": int(f[6][1]),
-        "window_end_tick_us": int(f[7][1]),
-        "window_span_us": int(f[8][1]),
-        "left_window_pulses": int(f[9][1]),
-        "right_window_pulses": int(f[10][1]),
+        "status": int(f[1][1]),
+        "sample_tick_us": int(f[2][1]),
         "left_mps": None if math.isnan(left_mps) else round(left_mps, 5),
         "right_mps": None if math.isnan(right_mps) else round(right_mps, 5),
-        "left_pulse_count": int(f[13][1]),
-        "right_pulse_count": int(f[14][1]),
-        "left_age_ms": int(f[15][1]),
-        "right_age_ms": int(f[16][1]),
-        "left_valid": bool(f[17][1]),
-        "right_valid": bool(f[18][1]),
-        "direction_mismatch": bool(f[19][1]),
-        "event_time_valid": bool(f[20][1]),
+        "left_pulse_count": int(f[5][1]),
+        "right_pulse_count": int(f[6][1]),
+        "left_age_ms": int(f[7][1]),
+        "right_age_ms": int(f[8][1]),
+        "flags": flags,
+        "left_valid": bool(flags & WHEEL_FLAG_LEFT_VALID),
+        "right_valid": bool(flags & WHEEL_FLAG_RIGHT_VALID),
+        "direction_mismatch": bool(flags & WHEEL_FLAG_DIRECTION_MISMATCH),
     }
 
 
-def encode_normal_req(kind: int, boot_id: bytes, seq: int, nonce: bytes) -> bytes:
-    pb_payload = b"\x0a\x10" + nonce
-    hdr = struct.pack("<BB16sIQ", WIRE_VERSION, kind, boot_id, seq, 0)
-    body = hdr + pb_payload
-    return cobs_encode(body + struct.pack("<I", crc32c(body)))
+def encode_req(kind: int, seq: int) -> bytes:
+    hdr = struct.pack("<BBH", WIRE_VERSION, kind, seq & 0xFFFF)
+    return cobs_encode(hdr + struct.pack("<I", crc32c(hdr)))
 
 
-def decode_normal_frame(enc: bytes) -> tuple[int, bytes, int, int, bytes] | None:
+def decode_frame(enc: bytes) -> tuple[int, int, bytes] | None:
     try:
         raw = cobs_decode(enc)
     except ValueError:
         return None
-    if len(raw) < 34 or raw[0] != WIRE_VERSION:
+    if len(raw) < 8 or raw[0] != WIRE_VERSION:
         return None
     if crc32c(raw[:-4]) != struct.unpack_from("<I", raw, len(raw) - 4)[0]:
         return None
-    _ver, kind, boot_id, seq, tx_tick = struct.unpack_from("<BB16sIQ", raw, 0)
-    return kind, boot_id, seq, tx_tick, raw[30:-4]
+    _ver, kind, seq = struct.unpack_from("<BBH", raw, 0)
+    return kind, seq, raw[4:-4]
 
 
 def run_self_test() -> int:
-    boot_id = bytes(range(1, 17))
-    nonce = bytes(range(17, 33))
-    frame = encode_normal_req(KIND_WHEEL_SAMPLE_REQ, boot_id, 7, nonce)
-    assert frame.endswith(b"\x00") and b"\x00" not in frame[:-1]
-    parsed = decode_normal_frame(frame[:-1])
-    assert parsed is not None
-    kind, bid, seq, _, pl = parsed
-    assert kind == KIND_WHEEL_SAMPLE_REQ and bid == boot_id and seq == 7
-    assert decode_pb_fields(pl)[1][1] == nonce
-    hframe = encode_normal_req(KIND_HELLO_REQ, ZERO_BOOT_ID, 1, nonce)
-    hparsed = decode_normal_frame(hframe[:-1])
-    assert hparsed is not None and hparsed[0] == KIND_HELLO_REQ and hparsed[1] == ZERO_BOOT_ID
-    assert parse_build_version("wheel-collector-2.2.0-abc1234") == ("2.2.0", "abc1234")
-    assert parse_build_version("wheel-collector-2.2.0") == ("2.2.0", None)
+    for req_kind, seq in (
+        (KIND_HELLO_REQ, 1),
+        (KIND_POWER_SAMPLE_REQ, 2),
+        (KIND_WHEEL_SAMPLE_REQ, 65535),
+    ):
+        frame = encode_req(req_kind, seq)
+        assert len(frame) == 10 and frame.endswith(b"\x00") and b"\x00" not in frame[:-1]
+        parsed = decode_frame(frame[:-1])
+        assert parsed == (req_kind, seq, b"")
+    hello_pb = b"\x0a\x052.3.0\x10\x1f"
+    hello = decode_hello(hello_pb)
+    assert hello == {"version": "2.3.0", "capabilities": 0x1F}
     print("[wheel_query_cli:self-test] OK")
     return 0
 
@@ -191,14 +164,13 @@ def main() -> int:
         return run_self_test()
 
     rx_buf = bytearray()
-    boot_id = ZERO_BOOT_ID
     seq = 1
 
     with RawCdcPort(args.port) as port:
         if args.mode in ("hello", "version"):
-            nonce = secrets.token_bytes(15) + b"\x01"
-            port.write_all(encode_normal_req(KIND_HELLO_REQ, boot_id, seq, nonce), timeout=0.5)
-            seq += 1
+            req_seq = seq
+            port.write_all(encode_req(KIND_HELLO_REQ, req_seq), timeout=0.5)
+            seq = (seq + 1) & 0xFFFF
             hello_info: dict[str, Any] | None = None
             deadline = time.monotonic() + 1.0
             while time.monotonic() < deadline and hello_info is None:
@@ -207,26 +179,16 @@ def main() -> int:
                     idx = rx_buf.index(0)
                     enc = bytes(rx_buf[:idx])
                     del rx_buf[: idx + 1]
-                    parsed = decode_normal_frame(enc) if enc else None
-                    if parsed and parsed[0] == KIND_HELLO:
-                        hello_info = decode_hello(parsed[4])
+                    parsed = decode_frame(enc) if enc else None
+                    if parsed and parsed[0] == KIND_HELLO and parsed[1] == req_seq:
+                        hello_info = decode_hello(parsed[2])
                         break
             if hello_info is None:
                 raise SystemExit(f"Did not receive HELLO reply to HELLO_REQ on {args.port}")
             if args.mode == "hello":
                 print(json.dumps({"hello": hello_info}, ensure_ascii=False))
             else:
-                print(
-                    json.dumps(
-                        {
-                            "firmware_version": hello_info["firmware_version"],
-                            "git_sha": hello_info["git_sha"],
-                            "build": hello_info["build"],
-                            "device_uid_hex": hello_info["device_uid_hex"],
-                        },
-                        ensure_ascii=False,
-                    )
-                )
+                print(json.dumps({"version": hello_info["version"]}, ensure_ascii=False))
             return 0
 
         cycles = 0
@@ -241,10 +203,9 @@ def main() -> int:
                 targets.append((KIND_POWER_SAMPLE_REQ, KIND_POWER_SAMPLE, "power"))
 
             for req_kind, rsp_kind, key in targets:
-                nonce = secrets.token_bytes(15) + b"\x01"
-                nonce_hex = nonce.hex()
-                port.write_all(encode_normal_req(req_kind, boot_id, seq, nonce), timeout=0.5)
-                seq += 1
+                req_seq = seq
+                port.write_all(encode_req(req_kind, req_seq), timeout=0.5)
+                seq = (seq + 1) & 0xFFFF
                 q_deadline = time.monotonic() + 0.5
                 while time.monotonic() < q_deadline:
                     rx_buf.extend(port.read_some(0.05))
@@ -253,23 +214,16 @@ def main() -> int:
                         idx = rx_buf.index(0)
                         enc = bytes(rx_buf[:idx])
                         del rx_buf[: idx + 1]
-                        parsed = decode_normal_frame(enc) if enc else None
-                        if not parsed:
+                        parsed = decode_frame(enc) if enc else None
+                        if not parsed or parsed[0] != rsp_kind or parsed[1] != req_seq:
                             continue
-                        if parsed[0] == KIND_HELLO:
-                            h = decode_hello(parsed[4])
-                            if h["boot_valid"]:
-                                boot_id = parsed[1]
-                        elif parsed[0] == rsp_kind:
-                            msg = (
-                                decode_wheel_sample(parsed[4])
-                                if rsp_kind == KIND_WHEEL_SAMPLE
-                                else decode_power_sample(parsed[4])
-                            )
-                            if msg["echo_nonce"] == nonce_hex:
-                                record[key] = msg
-                                found = True
-                                break
+                        record[key] = (
+                            decode_wheel_sample(parsed[2])
+                            if rsp_kind == KIND_WHEEL_SAMPLE
+                            else decode_power_sample(parsed[2])
+                        )
+                        found = True
+                        break
                     if found:
                         break
             print(json.dumps(record, ensure_ascii=False))

@@ -1,7 +1,8 @@
-//! Version-3 COBS + CRC-32C envelope, wire-compatible with H743 wire_v3 (30B normal / 22B transaction).
-pub const RAW_CAPACITY: usize = 256;
-pub const ENCODED_CAPACITY: usize = 260;
-pub const VERSION: u8 = 3;
+//! Compact wire_v2 COBS + CRC-32C envelope with uniform 4B header (`<BBH`: version=2, kind, seq16).
+pub const RAW_CAPACITY: usize = 128;
+pub const ENCODED_CAPACITY: usize = 132;
+pub const VERSION: u8 = 2;
+pub const HEADER_BYTES: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -16,23 +17,13 @@ pub enum Error {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Header {
     pub kind: u8,
-    pub boot_id: [u8; 16],
-    pub attempt_sequence: u32,
-    pub clock_us: u64,
+    pub seq: u16,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Frame<'a> {
     pub header: Header,
     pub payload: &'a [u8],
-}
-
-pub const fn header_bytes(kind: u8) -> usize {
-    if (kind >= 240 && kind <= 246) || kind == 248 || kind == 249 || kind == 250 {
-        22
-    } else {
-        30
-    }
 }
 
 pub fn crc32c(data: &[u8]) -> u32 {
@@ -54,20 +45,15 @@ pub fn encode(header: Header, payload: &[u8], output: &mut [u8]) -> Result<usize
     if header.kind == 0 {
         return Err(Error::Kind);
     }
-    let h = header_bytes(header.kind);
-    let n = h + payload.len();
+    let n = HEADER_BYTES + payload.len();
     if n + 4 > RAW_CAPACITY {
         return Err(Error::Capacity);
     }
     let mut raw = [0u8; RAW_CAPACITY];
     raw[0] = VERSION;
     raw[1] = header.kind;
-    raw[2..18].copy_from_slice(&header.boot_id);
-    raw[18..22].copy_from_slice(&header.attempt_sequence.to_le_bytes());
-    if h == 30 {
-        raw[22..30].copy_from_slice(&header.clock_us.to_le_bytes());
-    }
-    raw[h..n].copy_from_slice(payload);
+    raw[2..4].copy_from_slice(&header.seq.to_le_bytes());
+    raw[HEADER_BYTES..n].copy_from_slice(payload);
     let crc = crc32c(&raw[..n]);
     raw[n..n + 4].copy_from_slice(&crc.to_le_bytes());
     cobs_encode(&raw[..n + 4], output)
@@ -143,7 +129,7 @@ pub fn decode<'a>(encoded: &[u8], raw: &'a mut [u8]) -> Result<Frame<'a>, Error>
             n += 1;
         }
     }
-    if !(26..=RAW_CAPACITY).contains(&n) {
+    if !(HEADER_BYTES + 4..=RAW_CAPACITY).contains(&n) {
         return Err(Error::Length);
     }
     if raw[0] != VERSION {
@@ -152,31 +138,14 @@ pub fn decode<'a>(encoded: &[u8], raw: &'a mut [u8]) -> Result<Frame<'a>, Error>
     if raw[1] == 0 {
         return Err(Error::Kind);
     }
-    let h = header_bytes(raw[1]);
-    if n < h + 4 {
-        return Err(Error::Length);
-    }
     let get32 = |b: &[u8]| u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
     if get32(&raw[n - 4..n]) != crc32c(&raw[..n - 4]) {
         return Err(Error::Crc);
     }
-    let mut boot_id = [0; 16];
-    boot_id.copy_from_slice(&raw[2..18]);
-    let clock_us = if h == 30 {
-        let mut b = [0; 8];
-        b.copy_from_slice(&raw[22..30]);
-        u64::from_le_bytes(b)
-    } else {
-        0
-    };
+    let seq = u16::from_le_bytes([raw[2], raw[3]]);
     Ok(Frame {
-        header: Header {
-            kind: raw[1],
-            boot_id,
-            attempt_sequence: get32(&raw[18..22]),
-            clock_us,
-        },
-        payload: &raw[h..n - 4],
+        header: Header { kind: raw[1], seq },
+        payload: &raw[HEADER_BYTES..n - 4],
     })
 }
 

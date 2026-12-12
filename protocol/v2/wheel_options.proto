@@ -1,5 +1,5 @@
 syntax = "proto2";
-package h743.contract;
+package wheel.contract;
 import "google/protobuf/descriptor.proto";
 extend google.protobuf.FileOptions {
   optional string logical_schema_json = 51000;

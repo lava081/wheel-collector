@@ -1,37 +1,33 @@
-//! APP_A single-owner foreground collector: HELLO, POWER_SAMPLE, WHEEL_SAMPLE, and BOOT_ENTER.
+//! APP_A single-owner foreground collector: compact wire_v2 on-demand HELLO, POWER, WHEEL, and BOOT_ENTER.
 use crate::{
     power::Power,
     runtime::{self, ActiveTx, Completion, TxFrame, TxQueue},
     wheel::Wheel,
 };
 use wheel_contract::{
-    NOMINAL_CDC_BAUD, TICK_HZ,
     power::{PowerRaw, PowerStartError},
     runtime::BootEnter,
     wheel::{PulseEvent, WheelSide},
 };
 use wheel_proto::{
-    self as pb, BootNonce, Bytes, Message, WireMessage,
+    self as pb, Bytes, Message, WireMessage,
     envelope::{self, Stream},
 };
 
 pub const FIRMWARE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const BUILD: &[u8] = match option_env!("WHEEL_BUILD") {
-    Some(build) => build.as_bytes(),
-    None => concat!("wheel-collector-", env!("CARGO_PKG_VERSION")).as_bytes(),
-};
+const VERSION_BYTES: &[u8] = env!("CARGO_PKG_VERSION").as_bytes();
 
 const _: () = {
     assert!(
-        !BUILD.is_empty() && BUILD.len() <= 63,
-        "WHEEL_BUILD must contain 1..63 printable ASCII bytes"
+        !VERSION_BYTES.is_empty() && VERSION_BYTES.len() <= 15,
+        "CARGO_PKG_VERSION must contain 1..15 printable ASCII bytes"
     );
     let mut i = 0;
-    while i < BUILD.len() {
+    while i < VERSION_BYTES.len() {
         assert!(
-            BUILD[i] >= 32 && BUILD[i] <= 126,
-            "WHEEL_BUILD must contain printable ASCII"
+            VERSION_BYTES[i] >= 32 && VERSION_BYTES[i] <= 126,
+            "CARGO_PKG_VERSION must contain printable ASCII"
         );
         i += 1;
     }
@@ -39,12 +35,6 @@ const _: () = {
 
 /// bit0=host_rx, bit1=collector_only, bit2=on_demand_power(kind 20), bit3=on_demand_wheel(kind 22), bit4=on_demand_hello(kind 24).
 pub const CAPABILITIES: u32 = 0x1F;
-
-#[derive(Clone, Copy, Debug)]
-pub struct Identity {
-    pub boot_nonce: Option<BootNonce>,
-    pub device_uid: [u8; 12],
-}
 
 #[derive(Clone, Copy, Debug)]
 pub enum Input {
@@ -62,73 +52,60 @@ pub struct Stats {
 }
 
 enum HostCommand {
-    Hello(envelope::Header, pb::HelloReq),
-    Power(envelope::Header, pb::PowerSampleReq),
-    Wheel(envelope::Header, pb::WheelSampleReq),
-    Boot(envelope::Header, pb::BootEnterReq),
+    Hello(envelope::Header),
+    Power(envelope::Header),
+    Wheel(envelope::Header),
+    Boot(envelope::Header),
     Unknown,
 }
 
 impl HostCommand {
     fn decode(header: envelope::Header, payload: &[u8]) -> Result<Self, pb::Error> {
         Ok(match header.kind {
-            pb::HelloReq::KIND => Self::Hello(header, pb::HelloReq::decode(payload)?),
-            pb::PowerSampleReq::KIND => Self::Power(header, pb::PowerSampleReq::decode(payload)?),
-            pb::WheelSampleReq::KIND => Self::Wheel(header, pb::WheelSampleReq::decode(payload)?),
-            pb::BootEnterReq::KIND => Self::Boot(header, pb::BootEnterReq::decode(payload)?),
+            pb::HelloReq::KIND => {
+                let _ = pb::HelloReq::decode(payload)?;
+                Self::Hello(header)
+            }
+            pb::PowerSampleReq::KIND => {
+                let _ = pb::PowerSampleReq::decode(payload)?;
+                Self::Power(header)
+            }
+            pb::WheelSampleReq::KIND => {
+                let _ = pb::WheelSampleReq::decode(payload)?;
+                Self::Wheel(header)
+            }
+            pb::BootEnterReq::KIND => {
+                let _ = pb::BootEnterReq::decode(payload)?;
+                Self::Boot(header)
+            }
             _ => Self::Unknown,
         })
     }
 }
 
 pub struct Collector {
-    identity: Identity,
-    counter_epoch: u32,
     host_rx: Stream,
     tx: TxQueue,
     boot: BootEnter,
     next_boot_attempt_us: u64,
-    hello_pending: bool,
-    hello_seq: u32,
-    power_seq: u32,
-    wheel_seq: u32,
+    pending_hello_seq: Option<u16>,
     power: Power,
     wheel: Wheel,
     pub stats: Stats,
 }
 
 impl Collector {
-    pub fn new(identity: Identity, now_us: u64) -> Self {
-        let boot_bytes = identity
-            .boot_nonce
-            .map(BootNonce::into_bytes)
-            .unwrap_or([0; 16]);
+    pub fn new(now_us: u64) -> Self {
         Self {
-            identity,
-            counter_epoch: 1,
             host_rx: Stream::default(),
             tx: TxQueue::new(),
-            boot: BootEnter::new(boot_bytes),
+            boot: BootEnter::new(),
             next_boot_attempt_us: now_us,
-            hello_pending: false,
-            hello_seq: 0,
-            power_seq: 0,
-            wheel_seq: 0,
+            pending_hello_seq: None,
             power: Power::new(),
             wheel: Wheel::new(),
             stats: Stats::default(),
         }
-    }
-
-    pub fn boot_id(&self) -> [u8; 16] {
-        self.identity
-            .boot_nonce
-            .map(BootNonce::into_bytes)
-            .unwrap_or([0; 16])
-    }
-
-    pub fn boot_valid(&self) -> bool {
-        self.identity.boot_nonce.is_some()
     }
 
     pub fn feed_wheel_pulse(&mut self, side: WheelSide, event: PulseEvent) {
@@ -165,29 +142,21 @@ impl Collector {
 
     fn consume_host(&mut self, cmd: HostCommand, now_us: u64) {
         match cmd {
-            HostCommand::Hello(_header, _req) => {
-                self.hello_pending = true;
+            HostCommand::Hello(header) => {
+                self.pending_hello_seq = Some(header.seq);
             }
-            HostCommand::Power(_header, req) => {
-                if let Some(immediate) = self.power.request(req.request_nonce, now_us) {
-                    let _ = self.queue_power(&immediate, now_us);
+            HostCommand::Power(header) => {
+                if let Some((seq, immediate)) = self.power.request(header.seq, now_us) {
+                    let _ = self.queue_power(seq, &immediate);
                 }
             }
-            HostCommand::Wheel(_header, req) => {
-                if let Some(immediate) =
-                    self.wheel
-                        .request(req.request_nonce, self.counter_epoch, now_us)
-                {
-                    let _ = self.queue_wheel(&immediate, now_us);
+            HostCommand::Wheel(header) => {
+                if let Some((seq, immediate)) = self.wheel.request(header.seq, now_us) {
+                    let _ = self.queue_wheel(seq, &immediate);
                 }
             }
-            HostCommand::Boot(header, req) => {
-                if !self.boot.accept(
-                    header.attempt_sequence,
-                    header.boot_id,
-                    req.request_nonce,
-                    (now_us / 1000) as u32,
-                ) {
+            HostCommand::Boot(header) => {
+                if !self.boot.accept(header.seq, (now_us / 1000) as u32) {
                     self.stats.payload_rejected = self.stats.payload_rejected.wrapping_add(1);
                 }
             }
@@ -214,13 +183,10 @@ impl Collector {
         if now_us >= self.next_boot_attempt_us
             && let Some(ack) = self.boot.pending_ack(now_ms)
         {
-            let msg = pb::BootEnterAck {
-                request_nonce: ack.nonce,
-                status: 0,
-            };
+            let msg = pb::BootEnterAck { status: 0 };
             if host_connected
                 && self
-                    .enqueue_msg(ack.transaction_id, now_us, &msg, Completion::Boot(ack))
+                    .enqueue_msg(ack.seq, &msg, Completion::Boot(ack))
                     .is_ok()
             {
                 self.boot.mark_queued();
@@ -228,38 +194,33 @@ impl Collector {
                 self.next_boot_attempt_us = now_us.saturating_add(5_000);
             }
         }
-        if let Some(reply) = self.wheel.response(now_us) {
-            let accepted = host_connected && self.queue_wheel(&reply, now_us).is_ok();
+        if let Some((seq, reply)) = self.wheel.response(now_us) {
+            let accepted = host_connected && self.queue_wheel(seq, &reply).is_ok();
             self.wheel.response_queued(now_us, accepted);
         }
-        if let Some(reply) = self.power.response(now_us) {
-            let accepted = host_connected && self.queue_power(&reply, now_us).is_ok();
+        if let Some((seq, reply)) = self.power.response(now_us) {
+            let accepted = host_connected && self.queue_power(seq, &reply).is_ok();
             self.power.response_queued(now_us, accepted);
         }
-        if self.hello_pending && host_connected {
-            let Ok(build) = Bytes::new(BUILD) else {
-                self.hello_pending = false;
+        if let Some(seq) = self.pending_hello_seq
+            && host_connected
+        {
+            let Ok(version) = Bytes::new(VERSION_BYTES) else {
+                self.pending_hello_seq = None;
                 self.stats.report_invalid = self.stats.report_invalid.wrapping_add(1);
                 return;
             };
             let hello = pb::Hello {
-                boot_valid: self.boot_valid(),
-                device_uid: self.identity.device_uid,
-                build,
-                uart_baud: NOMINAL_CDC_BAUD,
-                tick_hz: TICK_HZ,
+                version,
                 capabilities: CAPABILITIES,
-                clock_provenance: 1,
-                init_status: 0,
             };
-            self.hello_seq = self.hello_seq.wrapping_add(1);
-            match self.enqueue_msg(self.hello_seq, now_us, &hello, Completion::Ordinary) {
-                Ok(()) => self.hello_pending = false,
+            match self.enqueue_msg(seq, &hello, Completion::Ordinary) {
+                Ok(()) => self.pending_hello_seq = None,
                 Err(runtime::Error::Payload(_) | runtime::Error::Wire(_)) => {
-                    self.hello_pending = false;
+                    self.pending_hello_seq = None;
                     self.stats.report_invalid = self.stats.report_invalid.wrapping_add(1);
                 }
-                Err(_) => {}
+                Err(runtime::Error::Full) => {}
             }
         }
     }
@@ -274,9 +235,8 @@ impl Collector {
         self.boot.take_reset()
     }
 
-    fn queue_power(&mut self, msg: &pb::PowerSample, now_us: u64) -> Result<(), runtime::Error> {
-        self.power_seq = self.power_seq.wrapping_add(1);
-        let res = self.enqueue_msg(self.power_seq, now_us, msg, Completion::Ordinary);
+    fn queue_power(&mut self, seq: u16, msg: &pb::PowerSample) -> Result<(), runtime::Error> {
+        let res = self.enqueue_msg(seq, msg, Completion::Ordinary);
         if matches!(
             res,
             Err(runtime::Error::Payload(_) | runtime::Error::Wire(_))
@@ -286,9 +246,8 @@ impl Collector {
         res
     }
 
-    fn queue_wheel(&mut self, msg: &pb::WheelSample, now_us: u64) -> Result<(), runtime::Error> {
-        self.wheel_seq = self.wheel_seq.wrapping_add(1);
-        let res = self.enqueue_msg(self.wheel_seq, now_us, msg, Completion::Ordinary);
+    fn queue_wheel(&mut self, seq: u16, msg: &pb::WheelSample) -> Result<(), runtime::Error> {
+        let res = self.enqueue_msg(seq, msg, Completion::Ordinary);
         if matches!(
             res,
             Err(runtime::Error::Payload(_) | runtime::Error::Wire(_))
@@ -300,12 +259,11 @@ impl Collector {
 
     fn enqueue_msg<M: WireMessage>(
         &mut self,
-        seq: u32,
-        now_us: u64,
+        seq: u16,
         msg: &M,
         completion: Completion,
     ) -> Result<(), runtime::Error> {
-        let frame = TxFrame::message(self.boot_id(), seq, now_us, msg, completion)?;
+        let frame = TxFrame::message(seq, msg, completion)?;
         self.tx.enqueue(frame)
     }
 }
@@ -313,26 +271,23 @@ impl Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wheel::{FLAG_LEFT_VALID, FLAG_RIGHT_VALID};
     use wheel_contract::power::PowerStatus;
 
-    fn send_req<M: WireMessage>(
-        collector: &mut Collector,
-        boot_id: [u8; 16],
-        seq: u32,
-        msg: &M,
-        now: u64,
-    ) {
-        let frame = TxFrame::message(boot_id, seq, now, msg, Completion::Ordinary).unwrap();
+    fn send_req<M: WireMessage>(collector: &mut Collector, seq: u16, msg: &M, now: u64) -> usize {
+        let frame = TxFrame::message(seq, msg, Completion::Ordinary).unwrap();
+        let len = frame.bytes().len();
         for &b in frame.bytes() {
             collector.feed_host(b, now);
         }
+        len
     }
 
     fn drain_one_frame(
         collector: &mut Collector,
         now: u64,
-    ) -> Option<(envelope::Header, [u8; 256], usize)> {
-        let mut captured = [0u8; 260];
+    ) -> Option<(envelope::Header, [u8; 128], usize, usize)> {
+        let mut captured = [0u8; 132];
         let mut cap_len = 0usize;
         collector.service_tx(now, |active| {
             while let Some(pkt) = active.next_packet(64) {
@@ -350,54 +305,39 @@ mod tests {
             return None;
         }
         assert_eq!(captured[cap_len - 1], 0);
-        let mut raw = [0u8; 256];
+        let mut raw = [0u8; 128];
         let frame = envelope::decode(&captured[..cap_len - 1], &mut raw).unwrap();
         let plen = frame.payload.len();
         let header = frame.header;
-        let mut payload = [0u8; 256];
+        let mut payload = [0u8; 128];
         payload[..plen].copy_from_slice(frame.payload);
-        Some((header, payload, plen))
+        Some((header, payload, plen, cap_len))
     }
 
     #[test]
-    fn sliding_window_wheel_power_and_boot_handoff() {
-        let boot = [0xAA; 16];
-        let id = Identity {
-            boot_nonce: BootNonce::new(boot),
-            device_uid: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
-        };
-        let mut c = Collector::new(id, 1_000);
-        // Zero unsolicited broadcast when host sends nothing
+    fn compact_wire_v2_single_packet_roundtrip_and_seq_wrap() {
+        let mut c = Collector::new(1_000);
+        // Zero unsolicited broadcast
         c.poll(1_000, true);
         c.poll(5_000_000, true);
         assert!(drain_one_frame(&mut c, 5_000_000).is_none());
 
-        // Auth-free HELLO_REQ (all-zero boot_id) returns HELLO with version & capabilities
-        let no_auth_boot = [0u8; 16];
-        send_req(
-            &mut c,
-            no_auth_boot,
-            1,
-            &pb::HelloReq {
-                request_nonce: [0x01; 16],
-            },
-            5_001_000,
-        );
+        // HELLO_REQ at seq=65535 -> HELLO <= 64 B
+        assert_eq!(send_req(&mut c, 65535, &pb::HelloReq {}, 5_001_000), 10);
         c.poll(5_001_000, true);
-        let (hhdr, hbuf, hn) = drain_one_frame(&mut c, 5_001_000).unwrap();
+        let (hhdr, hbuf, hn, hwire) = drain_one_frame(&mut c, 5_001_000).unwrap();
         assert_eq!(hhdr.kind, pb::Hello::KIND);
+        assert_eq!(hhdr.seq, 65535);
+        assert!(hwire <= 64);
         let hello = pb::Hello::decode(&hbuf[..hn]).unwrap();
-        assert!(hello.boot_valid);
         assert_eq!(hello.capabilities, CAPABILITIES);
-        assert!(
-            hello
-                .build
-                .as_slice()
-                .starts_with(concat!("wheel-collector-", env!("CARGO_PKG_VERSION")).as_bytes())
+        assert_eq!(
+            hello.version.as_slice(),
+            env!("CARGO_PKG_VERSION").as_bytes()
         );
 
         for i in 0..11 {
-            let t = 10_000 + i * 10_000;
+            let t = 5_010_000 + i * 10_000;
             c.feed_wheel_pulse(
                 WheelSide::Left,
                 PulseEvent {
@@ -414,68 +354,48 @@ mod tests {
             );
         }
 
-        let nonce_w = [0x11; 16];
-        send_req(
-            &mut c,
-            no_auth_boot,
-            1,
-            &pb::WheelSampleReq {
-                request_nonce: nonce_w,
-            },
-            112_000,
-        );
-        c.poll(112_000, true);
-        let (hdr, buf, n) = drain_one_frame(&mut c, 112_000).unwrap();
+        // seq wraps 65535 -> 0 cleanly for WHEEL_SAMPLE_REQ -> WHEEL_SAMPLE <= 64 B
+        assert_eq!(send_req(&mut c, 0, &pb::WheelSampleReq {}, 5_112_000), 10);
+        c.poll(5_112_000, true);
+        let (hdr, buf, n, wwire) = drain_one_frame(&mut c, 5_112_000).unwrap();
         assert_eq!(hdr.kind, pb::WheelSample::KIND);
+        assert_eq!(hdr.seq, 0);
+        assert!(wwire <= 64);
         let ws = pb::WheelSample::decode(&buf[..n]).unwrap();
-        assert_eq!(ws.echo_nonce, nonce_w);
-        assert!(ws.left_valid && ws.right_valid && !ws.direction_mismatch);
+        assert_eq!(ws.flags, FLAG_LEFT_VALID | FLAG_RIGHT_VALID);
         assert!((ws.left_mps - 1.276272).abs() < 1e-4);
         assert!((ws.right_mps - 1.276272).abs() < 1e-4);
 
-        let nonce_p = [0x22; 16];
-        send_req(
-            &mut c,
-            no_auth_boot,
-            2,
-            &pb::PowerSampleReq {
-                request_nonce: nonce_p,
-            },
-            120_000,
-        );
+        // POWER_SAMPLE_REQ -> POWER_SAMPLE <= 64 B
+        assert_eq!(send_req(&mut c, 1, &pb::PowerSampleReq {}, 5_120_000), 10);
         assert!(c.take_power_request());
         c.power_completed(
             PowerRaw {
                 status: PowerStatus::Ok,
-                sample_tick_us: 120_050,
+                sample_tick_us: 5_120_050,
                 raw_vin: 1354,
                 raw_ref: 1489,
             },
-            120_100,
+            5_120_100,
         );
-        c.poll(120_100, true);
-        let (_, pbuf, pn) = drain_one_frame(&mut c, 120_100).unwrap();
+        c.poll(5_120_100, true);
+        let (phdr, pbuf, pn, pwire) = drain_one_frame(&mut c, 5_120_100).unwrap();
+        assert_eq!(phdr.kind, pb::PowerSample::KIND);
+        assert_eq!(phdr.seq, 1);
+        assert!(pwire <= 64);
         let ps = pb::PowerSample::decode(&pbuf[..pn]).unwrap();
         assert!((ps.input_voltage_v - 12.0).abs() < 0.05);
 
-        // Boot handoff triggers reset only after ACK physical completion
-        let nonce_b = [0x33; 16];
-        send_req(
-            &mut c,
-            no_auth_boot,
-            7,
-            &pb::BootEnterReq {
-                request_nonce: nonce_b,
-            },
-            130_000,
-        );
-        c.poll(130_000, true);
+        // BOOT_ENTER_REQ -> BOOT_ENTER_ACK <= 64 B, resets only after physical completion
+        assert_eq!(send_req(&mut c, 2, &pb::BootEnterReq {}, 5_130_000), 10);
+        c.poll(5_130_000, true);
         assert!(!c.take_reset());
-        let (bhdr, bbuf, bn) = drain_one_frame(&mut c, 130_100).unwrap();
+        let (bhdr, bbuf, bn, bwire) = drain_one_frame(&mut c, 5_130_100).unwrap();
         assert_eq!(bhdr.kind, pb::BootEnterAck::KIND);
-        assert_eq!(bhdr.attempt_sequence, 7);
+        assert_eq!(bhdr.seq, 2);
+        assert!(bwire <= 64);
         let ack = pb::BootEnterAck::decode(&bbuf[..bn]).unwrap();
-        assert_eq!(ack.request_nonce, nonce_b);
+        assert_eq!(ack.status, 0);
         assert!(c.take_reset());
     }
 }

@@ -1,44 +1,52 @@
-# `wire_v3` Protocol & Bootloader Contract (`wheel-collector`)
+# `wire_v2` Protocol & Bootloader Contract (`wheel-collector`)
 
-`wheel-collector` reuses the COBS-framed, CRC-32C-authenticated `wire_v3` envelope and `no_std` Protobuf code generator from `H743_Localization_Fusion_CAN`, pruned to **dual-channel wheel speed active query**, **12V input supply active query**, and **runtime Bootloader transition** over the LCKFB DiKuoXing onboard Type-C USB CDC-ACM virtual serial link (`/dev/wheel_collector`).
+`wheel-collector` uses an ultra-compact, single-USB-packet (`<= 64 B` FS Bulk) COBS + CRC-32C + `no_std` Protobuf `wire_v2` protocol for **on-demand firmware version query**, **dual-channel wheel speed query**, **12V supply voltage query**, and **runtime Bootloader transition** over the LCKFB DiKuoXing onboard Type-C USB CDC-ACM virtual serial link (`/dev/wheel_collector`).
 
 ## 1. Transport & Unified USB Identity
 
 | Attribute | Value | Purpose |
 | --- | --- | --- |
-| Physical port | Onboard Type-C (`PA11 USBDM`, `PA12 USBDP`) | Native STM32F103 Full-Speed USB 2.0 CDC-ACM |
+| Physical port | Onboard Type-C (`PA11 USBDM`, `PA12 USBDP`) | Native STM32F103 Full-Speed USB 2.0 CDC-ACM (`64 B` Bulk EP) |
 | `idVendor` / `idProduct` | `0x0483` / `0x5740` | Fixed across `Boot` and `APP_A` |
 | `manufacturer` / `product` | `yinxicar` / `wheel-collector` | Matched by `udev/99-wheel-collector.rules` |
 | `serial_number` | `wheel-collector-v1` | **Intentionally constant** across all chips so one static `udev` rule enumerates any flashed board on any port as `/dev/wheel_collector` |
-| Per-chip silicon UID | `HELLO.device_uid` (`12 B`) | True 96-bit UID from `0x1FFF_F7E8` reported at the Protobuf layer |
 
 Before enabling the USB transceiver on startup or reset, both `Boot` and `APP_A` pull `PA12 (USB D+)` low for `20 ms` so the Linux host cleanly re-enumerates `/dev/wheel_collector` across soft resets and `Boot <-> APP_A` transitions without unplugging the Type-C cable.
 
-## 2. `APP_A` `wire_v3` Framing (`protocol/v3/`)
+## 2. `APP_A` `wire_v2` Framing (`protocol/v2/`)
 
-Every `APP_A` packet is COBS-encoded and terminated by a single `0x00` delimiter (`RAW_CAPACITY = 256`, `ENCODED_CAPACITY = 260`).
+Every `APP_A` packet is COBS-encoded and terminated by a single `0x00` delimiter (`RAW_CAPACITY = 128`, `ENCODED_CAPACITY = 132`):
 
-- **Normal envelope (`<BB16sIQ` = `30 B` header + Protobuf payload + `4 B` little-endian CRC-32C)**:
-  - Used by `HELLO (1)`, `POWER_SAMPLE_REQ (20)`, `POWER_SAMPLE (21)`, `WHEEL_SAMPLE_REQ (22)`, `WHEEL_SAMPLE (23)`, and `HELLO_REQ (24)`.
-  - Fields: `wire_version = 3` (`u8`), `kind` (`u8`), `boot_id` (`[u8; 16]`), `sequence` (`u32`), `tx_tick_us` (`u64`).
-- **Transaction envelope (`<BB16sI` = `22 B` header + Protobuf payload + `4 B` little-endian CRC-32C)**:
-  - Used by `BOOT_ENTER_REQ (249)` and `BOOT_ENTER_ACK (250)`.
-  - Fields: `wire_version = 3` (`u8`), `kind` (`u8`), `boot_id` (`[u8; 16]`), `attempt_sequence` (`u32`).
+```text
+COBS( [4 B Header <BBH>] + [N B Protobuf payload] + [4 B CRC-32C LE] ) + 0x00
+```
+
+- **Uniform 4-byte Header (`<BBH`, little-endian)**:
+  - `version` (`u8`): fixed `2`
+  - `kind` (`u8`): message kind ID (`1`, `20`, `21`, `22`, `23`, `24`, `249`, `250`)
+  - `seq` (`u16`): wrapping transaction ID echoed verbatim by the MCU reply (also used for 8-slot `BOOT_ENTER_REQ` deduplication)
+- **CRC-32C (Castagnoli, reflected `0x82F63B78`, init/xor `0xFFFFFFFF`, `4 B` LE)**: covers `[4 B Header + N B Protobuf payload]`.
+- **Single-Packet Guarantee**: every request (`10 B`) and every response (`12 B .. 59 B` worst case) fits inside a single `64 B` USB Full-Speed Bulk packet.
+- **Zero Periodic Broadcast & Zero Session Auth**: the board stays silent until queried; no `boot_nonce` or `request_nonce` handshake is required.
 
 ### Message Kinds
 
-| Kind ID | Message | Direction | Summary |
-| --- | --- | --- | --- |
-| `1` | `HELLO` | `MCU -> Host` (on-demand reply to `HELLO_REQ`, zero periodic broadcast) | Reports `boot_valid`, `boot_id` (informational in envelope), `device_uid` (`12 B`), `build` (`wheel-collector-<MAJOR.MINOR.PATCH>[-<short-sha>]` board firmware version query), `tick_hz = 1_000_000`, `capabilities = 0x1F` |
-| `20` | `POWER_SAMPLE_REQ` | `Host -> MCU` | Nonzero 16-byte `request_nonce`; no `boot_id` session authentication required (host may send all-zero `boot_id`) |
-| `21` | `POWER_SAMPLE` | `MCU -> Host` | Echoes `echo_nonce`, `status` (`Wire_power_status`), `sample_tick_us`, calibrated `input_voltage_v` (`11:1` divider on `PB0 / ADC1_IN8` calibrated against `VREFINT / ADC1_IN17`), `raw_pc1`, `raw_ref`, `vdda_mv`, `resolution_bits = 12` |
-| `22` | `WHEEL_SAMPLE_REQ` | `Host -> MCU` | Nonzero 16-byte `request_nonce`; no `boot_id` session authentication required (host may send all-zero `boot_id`) |
-| `23` | `WHEEL_SAMPLE` | `MCU -> Host` | Echoes `echo_nonce`, `status` (`Wire_wheel_status`), `150 ms` / 64-pulse dual-capped sliding-window (`1 ~ 100 km/h`) `left_mps` / `right_mps` (`0.650 m` nominal wheel diameter, `160` events/rev, pulse-width forward/reverse sign), window bounds, cumulative `left_pulse_count` / `right_pulse_count`, `left_age_ms` / `right_age_ms`, `left_valid` / `right_valid`, `direction_mismatch`, `event_time_valid` |
-| `24` | `HELLO_REQ` | `Host -> MCU` | Nonzero 16-byte `request_nonce`; queries `HELLO (1)` on demand without `boot_id` authentication |
-| `249` | `BOOT_ENTER_REQ` | `Host -> MCU` | Nonzero 16-byte `request_nonce` (no `boot_id` authentication required); arms BKP `DR1..DR8` boot-entry marker after `BOOT_ENTER_ACK` is ACKed by USB host |
-| `250` | `BOOT_ENTER_ACK` | `MCU -> Host` | Confirms `request_nonce` (`status = 0`); MCU resets into `Boot` only after Bulk IN PMA flush |
+| Kind ID | Message | Direction | Payload Fields (`proto2 required`) | Typical / Max Wire |
+| --- | --- | --- | --- | --- |
+| `24` | `HELLO_REQ` | `Host -> MCU` | Empty (`0 B`) | `10 B` / `10 B` |
+| `1` | `HELLO` | `MCU -> Host` | `1: version (ascii16, CARGO_PKG_VERSION)`, `2: capabilities (u32 = 0x1F)` | `~19 B` / `34 B` |
+| `20` | `POWER_SAMPLE_REQ` | `Host -> MCU` | Empty (`0 B`) | `10 B` / `10 B` |
+| `21` | `POWER_SAMPLE` | `MCU -> Host` | `1: status (u8)`, `2: sample_tick_us (u64)`, `3: input_voltage_v (f32)`, `4: vdda_mv (u16)`, `5: resolution_bits (u8 = 12)` | `~27 B` / `36 B` |
+| `22` | `WHEEL_SAMPLE_REQ` | `Host -> MCU` | Empty (`0 B`) | `10 B` / `10 B` |
+| `23` | `WHEEL_SAMPLE` | `MCU -> Host` | `1: status (u8)`, `2: sample_tick_us (u64)`, `3: left_mps (f32)`, `4: right_mps (f32)`, `5: left_pulse_count (u32)`, `6: right_pulse_count (u32)`, `7: left_age_ms (u32)`, `8: right_age_ms (u32)`, `9: flags (u8, 0..7)` | `~39 B` / `59 B` |
+| `249` | `BOOT_ENTER_REQ` | `Host -> MCU` | Empty (`0 B`) | `10 B` / `10 B` |
+| `250` | `BOOT_ENTER_ACK` | `MCU -> Host` | `1: status (u8 = 0 ACCEPTED)` | `12 B` / `12 B` |
 
-Regenerate or check `rust/proto/src/generated.rs` whenever `protocol/v3/h743.proto` or `protocol/v3/schema.json` changes:
+- **`HELLO.capabilities` (`0x1F`)**: `bit0=host_rx`, `bit1=collector_only`, `bit2=on_demand_power`, `bit3=on_demand_wheel`, `bit4=on_demand_hello`.
+- **`WHEEL_SAMPLE.flags` (`0..7`)**: `bit0 (1) = left_valid`, `bit1 (2) = right_valid`, `bit2 (4) = direction_mismatch`.
+- **NaN Discipline**: only `status == 0 (OK)` qualifies finite `input_voltage_v` / `left_mps` / `right_mps`; non-OK status carries IEEE-754 `NaN` and never masquerades as `0.0`.
+
+Regenerate or check `rust/proto/src/generated.rs` whenever `protocol/v2/wheel.proto` or `protocol/v2/schema.json` changes:
 
 ```bash
 python3 rust/proto/tools/generate.py

@@ -1,4 +1,4 @@
-//! Host-triggered 12V supply samples, preserving H743 nonce idempotency & retry semantics.
+//! Host-triggered 12V supply samples matched by wrapping 16-bit header seq.
 use wheel_contract::power::{
     ADC_BITS, ADC_MAX, DIVIDER_DEN, DIVIDER_NUM, PowerRaw, PowerStartError, PowerStatus,
     VREFINT_TYPICAL_MV,
@@ -11,14 +11,14 @@ const REPLY_WINDOW_US: u64 = 200_000;
 #[derive(Clone, Copy)]
 enum Phase {
     Idle,
-    Requested { nonce: [u8; 16], received_us: u64 },
-    Sampling { nonce: [u8; 16], received_us: u64 },
+    Requested { seq: u16, received_us: u64 },
+    Sampling { seq: u16, received_us: u64 },
     Reply { next_us: u64, deadline_us: u64 },
 }
 
 pub struct Power {
     phase: Phase,
-    cached: Option<PowerSample>,
+    cached: Option<(u16, PowerSample)>,
 }
 
 impl Default for Power {
@@ -35,34 +35,36 @@ impl Power {
         }
     }
 
-    pub fn request(&mut self, nonce: [u8; 16], now: u64) -> Option<PowerSample> {
-        if let Some(cached) = self.cached.filter(|cached| cached.echo_nonce == nonce) {
+    pub fn request(&mut self, seq: u16, now: u64) -> Option<(u16, PowerSample)> {
+        if let Some((cached_seq, cached)) = self.cached.filter(|(s, _)| *s == seq) {
             match self.phase {
                 Phase::Idle => self.begin_reply(now),
                 Phase::Reply { .. } => {}
-                Phase::Requested { .. } | Phase::Sampling { .. } => return Some(cached),
+                Phase::Requested { .. } | Phase::Sampling { .. } => {
+                    return Some((cached_seq, cached));
+                }
             }
             return None;
         }
         match self.phase {
             Phase::Idle => {
                 self.phase = Phase::Requested {
-                    nonce,
+                    seq,
                     received_us: now,
                 };
             }
-            Phase::Requested { nonce: pending, .. } | Phase::Sampling { nonce: pending, .. }
-                if pending == nonce => {}
-            _ => return Some(failure(nonce, PowerStatus::Busy)),
+            Phase::Requested { seq: pending, .. } | Phase::Sampling { seq: pending, .. }
+                if pending == seq => {}
+            _ => return Some((seq, failure(PowerStatus::Busy))),
         }
         None
     }
 
     pub fn take_request(&mut self) -> bool {
-        let Phase::Requested { nonce, received_us } = self.phase else {
+        let Phase::Requested { seq, received_us } = self.phase else {
             return false;
         };
-        self.phase = Phase::Sampling { nonce, received_us };
+        self.phase = Phase::Sampling { seq, received_us };
         true
     }
 
@@ -85,10 +87,10 @@ impl Power {
     }
 
     pub fn complete(&mut self, raw: PowerRaw, now: u64) {
-        let Phase::Sampling { nonce, received_us } = self.phase else {
+        let Phase::Sampling { seq, received_us } = self.phase else {
             return;
         };
-        let mut sample = reading(nonce, raw);
+        let mut sample = reading(raw);
         if sample.status == PowerStatus::Ok as u32
             && (sample.sample_tick_us < received_us || sample.sample_tick_us > now)
         {
@@ -96,7 +98,7 @@ impl Power {
             sample.input_voltage_v = f32::NAN;
             sample.sample_tick_us = 0;
         }
-        self.cached = Some(sample);
+        self.cached = Some((seq, sample));
         self.begin_reply(now);
     }
 
@@ -107,7 +109,7 @@ impl Power {
         };
     }
 
-    pub fn response(&mut self, now: u64) -> Option<PowerSample> {
+    pub fn response(&mut self, now: u64) -> Option<(u16, PowerSample)> {
         let Phase::Reply {
             next_us,
             deadline_us,
@@ -136,24 +138,19 @@ impl Power {
     }
 }
 
-fn failure(nonce: [u8; 16], status: PowerStatus) -> PowerSample {
+fn failure(status: PowerStatus) -> PowerSample {
     PowerSample {
-        echo_nonce: nonce,
         status: status as u32,
         sample_tick_us: 0,
         input_voltage_v: f32::NAN,
-        raw_pc1: 0,
-        raw_ref: 0,
         vdda_mv: 0,
         resolution_bits: u32::from(ADC_BITS),
     }
 }
 
-fn reading(nonce: [u8; 16], raw: PowerRaw) -> PowerSample {
-    let mut result = failure(nonce, raw.status);
+fn reading(raw: PowerRaw) -> PowerSample {
+    let mut result = failure(raw.status);
     result.sample_tick_us = raw.sample_tick_us;
-    result.raw_pc1 = u32::from(raw.raw_vin);
-    result.raw_ref = u32::from(raw.raw_ref);
     if raw.status != PowerStatus::Ok {
         return result;
     }

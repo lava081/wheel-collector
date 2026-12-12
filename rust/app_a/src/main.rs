@@ -3,10 +3,9 @@
 #![no_main]
 
 use cortex_m_rt::entry;
-use wheel_collector::{Collector, Identity, Input};
+use wheel_collector::{Collector, Input};
 use wheel_contract::wheel::WheelSide;
 use wheel_platform::{board::reset_to_boot, runtime::Board};
-use wheel_proto::BootNonce;
 
 #[entry]
 fn main() -> ! {
@@ -14,11 +13,7 @@ fn main() -> ! {
         Ok(v) => v,
         Err(_) => reset_to_boot(),
     };
-    let identity = Identity {
-        boot_nonce: board.boot_nonce().and_then(BootNonce::new),
-        device_uid: board.device_uid(),
-    };
-    let mut collector = Collector::new(identity, board.now_us());
+    let mut collector = Collector::new(board.now_us());
 
     loop {
         board.cdc.poll();

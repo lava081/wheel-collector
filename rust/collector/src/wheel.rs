@@ -1,5 +1,5 @@
 //! Dual-channel pulse-width direction & real-time sliding-window M/T wheel speed estimator.
-//! Preserves H743 650 mm nominal tire scale (160 motion events/rev) and short/long direction
+//! Preserves 650 mm nominal tire scale (160 motion events/rev) and short/long direction
 //! installation mapping, using pure integer state until host-queried snapshot construction.
 use wheel_contract::wheel::{PulseEvent, WheelSide, WheelStatus};
 use wheel_proto::WheelSample;
@@ -9,6 +9,10 @@ pub const WINDOW_SPAN_US: u32 = 150_000;
 pub const STALL_TIMEOUT_US: u64 = 1_000_000;
 /// pi * 0.650 m / 160 pulses = 0.012_762_720_15 m/pulse = 12_762_720 nm/pulse.
 pub const NM_PER_PULSE: u64 = 12_762_720;
+
+pub const FLAG_LEFT_VALID: u32 = 1 << 0;
+pub const FLAG_RIGHT_VALID: u32 = 1 << 1;
+pub const FLAG_DIRECTION_MISMATCH: u32 = 1 << 2;
 
 const REPLY_RETRY_US: u64 = 5_000;
 const REPLY_WINDOW_US: u64 = 200_000;
@@ -42,9 +46,6 @@ impl Default for Channel {
 #[derive(Clone, Copy, Debug, Default)]
 struct Eval {
     mps: f32,
-    window_pulses: u32,
-    start_us: u64,
-    end_us: u64,
     age_ms: u32,
     valid: bool,
 }
@@ -121,7 +122,6 @@ impl Channel {
         self.timestamps[idx]
     }
 
-    /// Index `0` is newest, `k` is `k` pulses older.
     fn tick_back(&self, back: usize) -> u64 {
         let idx = (self.head + WINDOW_CAPACITY - 1 - back) % WINDOW_CAPACITY;
         self.timestamps[idx]
@@ -143,34 +143,29 @@ impl Channel {
         }
         let silence_us = now_us - last;
         let age_ms = (silence_us / 1000).min(u32::MAX as u64) as u32;
-        if silence_us >= STALL_TIMEOUT_US
-            || self.direction == Direction::Unknown
-            || self.streak_len < 2
-            || self.len < 2
-        {
+        if silence_us >= STALL_TIMEOUT_US {
             return Eval {
-                mps: 0.0,
-                window_pulses: 0,
-                start_us: 0,
-                end_us: 0,
                 age_ms,
-                valid: false,
+                ..Eval::default()
+            };
+        }
+        if self.direction == Direction::Unknown || self.len < 2 || self.streak_len < 2 {
+            return Eval {
+                age_ms,
+                ..Eval::default()
             };
         }
 
-        let usable = self.len.min(self.streak_len);
-        let mut back = 0usize;
-        while back + 1 < usable {
-            let candidate_tick = self.tick_back(back + 1);
-            if last - candidate_tick <= u64::from(WINDOW_SPAN_US) {
-                back += 1;
-            } else {
+        let max_back = self.len.min(self.streak_len) - 1;
+        let span_us = u64::from(WINDOW_SPAN_US);
+        let mut back = 1usize;
+        while back < max_back {
+            let next = back + 1;
+            let dt = last - self.tick_back(next);
+            if dt > span_us {
                 break;
             }
-        }
-        // Fallback at low speed (pulse period > WINDOW_SPAN_US): use the most recent pair.
-        if back == 0 {
-            back = 1;
+            back = next;
         }
 
         let first = self.tick_back(back);
@@ -186,11 +181,6 @@ impl Channel {
         // Deceleration envelope: if silence since last pulse exceeds average inter-pulse period,
         // stretch effective window duration so speed decays smoothly before full stall timeout.
         let effective_dt_us = raw_dt_us.max(silence_us.saturating_mul(intervals));
-        let (interval_start, interval_end) = if silence_us * intervals > raw_dt_us {
-            (last, now_us)
-        } else {
-            (first, last)
-        };
 
         // Pure u64 intermediate: micrometers per second = intervals * NM_PER_PULSE / effective_dt_us * 1000
         let um_per_s =
@@ -203,9 +193,6 @@ impl Channel {
 
         Eval {
             mps: (um_per_s as f32 * 1e-6) * sign,
-            window_pulses: back as u32,
-            start_us: interval_start,
-            end_us: interval_end,
             age_ms,
             valid: true,
         }
@@ -221,10 +208,9 @@ enum ReplyPhase {
 pub struct Wheel {
     left: Channel,
     right: Channel,
-    source_epoch: u32,
     pending_status: WheelStatus,
     reply_phase: ReplyPhase,
-    cached: Option<WheelSample>,
+    cached: Option<(u16, WheelSample)>,
 }
 
 impl Default for Wheel {
@@ -238,7 +224,6 @@ impl Wheel {
         Self {
             left: Channel::new(),
             right: Channel::new(),
-            source_epoch: 1,
             pending_status: WheelStatus::Ok,
             reply_phase: ReplyPhase::Idle,
             cached: None,
@@ -258,29 +243,23 @@ impl Wheel {
     pub fn discontinuity(&mut self) {
         self.left.reset_motion();
         self.right.reset_motion();
-        self.source_epoch = self.source_epoch.wrapping_add(1);
         self.pending_status = WheelStatus::Overcapture;
     }
 
-    /// Host-triggered query matching Power's idempotent nonce contract.
-    pub fn request(
-        &mut self,
-        nonce: [u8; 16],
-        counter_epoch: u32,
-        now_us: u64,
-    ) -> Option<WheelSample> {
-        if let Some(cached) = self.cached.filter(|c| c.echo_nonce == nonce) {
+    /// Host-triggered query matched by wrapping 16-bit header seq.
+    pub fn request(&mut self, seq: u16, now_us: u64) -> Option<(u16, WheelSample)> {
+        if let Some((cached_seq, cached)) = self.cached.filter(|(s, _)| *s == seq) {
             if matches!(self.reply_phase, ReplyPhase::Idle) {
                 self.begin_reply(now_us);
             }
-            return Some(cached);
+            return Some((cached_seq, cached));
         }
 
-        let sample = self.snapshot(nonce, counter_epoch, now_us);
+        let sample = self.snapshot(now_us);
         if self.pending_status == WheelStatus::Overcapture {
             self.pending_status = WheelStatus::Ok;
         }
-        self.cached = Some(sample);
+        self.cached = Some((seq, sample));
         self.begin_reply(now_us);
         None
     }
@@ -292,7 +271,7 @@ impl Wheel {
         };
     }
 
-    pub fn response(&mut self, now_us: u64) -> Option<WheelSample> {
+    pub fn response(&mut self, now_us: u64) -> Option<(u16, WheelSample)> {
         let ReplyPhase::Pending {
             next_us,
             deadline_us,
@@ -320,62 +299,38 @@ impl Wheel {
         }
     }
 
-    fn snapshot(&self, nonce: [u8; 16], counter_epoch: u32, now_us: u64) -> WheelSample {
+    fn snapshot(&self, now_us: u64) -> WheelSample {
         if self.pending_status != WheelStatus::Ok {
             return WheelSample {
-                echo_nonce: nonce,
                 status: self.pending_status as u32,
-                counter_epoch,
-                source_epoch: self.source_epoch,
                 sample_tick_us: now_us,
-                window_start_tick_us: 0,
-                window_end_tick_us: 0,
-                window_span_us: WINDOW_SPAN_US,
-                left_window_pulses: 0,
-                right_window_pulses: 0,
                 left_mps: f32::NAN,
                 right_mps: f32::NAN,
                 left_pulse_count: self.left.pulse_count,
                 right_pulse_count: self.right.pulse_count,
                 left_age_ms: u32::MAX,
                 right_age_ms: u32::MAX,
-                left_valid: false,
-                right_valid: false,
-                direction_mismatch: false,
-                event_time_valid: false,
+                flags: 0,
             };
         }
 
         let l = self.left.evaluate(now_us);
         let r = self.right.evaluate(now_us);
-        let (win_start, win_end, event_valid) = match (l.valid, r.valid) {
-            (true, true) => (l.start_us.min(r.start_us), l.end_us.max(r.end_us), true),
-            (true, false) => (l.start_us, l.end_us, true),
-            (false, true) => (r.start_us, r.end_us, true),
-            (false, false) => (0, 0, false),
-        };
+        let mismatch = l.valid && r.valid && ((l.mps > 0.0) != (r.mps > 0.0));
+        let flags = (u32::from(l.valid) * FLAG_LEFT_VALID)
+            | (u32::from(r.valid) * FLAG_RIGHT_VALID)
+            | (u32::from(mismatch) * FLAG_DIRECTION_MISMATCH);
 
         WheelSample {
-            echo_nonce: nonce,
             status: WheelStatus::Ok as u32,
-            counter_epoch,
-            source_epoch: self.source_epoch,
             sample_tick_us: now_us,
-            window_start_tick_us: win_start,
-            window_end_tick_us: win_end,
-            window_span_us: WINDOW_SPAN_US,
-            left_window_pulses: l.window_pulses,
-            right_window_pulses: r.window_pulses,
             left_mps: if l.valid { l.mps } else { 0.0 },
             right_mps: if r.valid { r.mps } else { 0.0 },
             left_pulse_count: self.left.pulse_count,
             right_pulse_count: self.right.pulse_count,
             left_age_ms: l.age_ms,
             right_age_ms: r.age_ms,
-            left_valid: l.valid,
-            right_valid: r.valid,
-            direction_mismatch: l.valid && r.valid && ((l.mps > 0.0) != (r.mps > 0.0)),
-            event_time_valid: event_valid && win_end >= win_start && win_end <= now_us,
+            flags,
         }
     }
 }
@@ -405,31 +360,32 @@ mod tests {
                 },
             );
         }
-        let nonce1 = [0x41; 16];
-        assert!(w.request(nonce1, 1, 155_000).is_none());
-        let s1 = w.response(155_000).unwrap();
+        assert!(w.request(1, 155_000).is_none());
+        let (seq1, s1) = w.response(155_000).unwrap();
         w.response_queued(155_000, true);
-        assert!(s1.left_valid && s1.right_valid);
+        assert_eq!(seq1, 1);
+        assert_eq!(
+            s1.flags,
+            FLAG_LEFT_VALID | FLAG_RIGHT_VALID | FLAG_DIRECTION_MISMATCH
+        );
         assert!(s1.left_mps < -0.6 && s1.right_mps > 0.6);
-        assert!(s1.direction_mismatch);
 
-        // Stall after > 1000 ms silence zeroes velocity and clears motion-window valid flag
-        let nonce2 = [0x42; 16];
-        let _ = w.request(nonce2, 1, 1_300_000);
-        let s2 = w.response(1_300_000).unwrap();
+        // Stall after > 1000 ms silence zeroes velocity and clears valid flags
+        let _ = w.request(2, 1_300_000);
+        let (seq2, s2) = w.response(1_300_000).unwrap();
         w.response_queued(1_300_000, true);
+        assert_eq!(seq2, 2);
         assert_eq!(s2.status, WheelStatus::Ok as u32);
-        assert!(!s2.left_valid && !s2.right_valid);
+        assert_eq!(s2.flags, 0);
         assert_eq!(s2.left_mps, 0.0);
         assert_eq!(s2.right_mps, 0.0);
 
-        // Discontinuity increments source_epoch and reports Overcapture once
+        // Discontinuity reports Overcapture once
         w.discontinuity();
-        let nonce3 = [0x43; 16];
-        let _ = w.request(nonce3, 1, 1_310_000);
-        let s3 = w.response(1_310_000).unwrap();
+        let _ = w.request(3, 1_310_000);
+        let (_, s3) = w.response(1_310_000).unwrap();
         assert_eq!(s3.status, WheelStatus::Overcapture as u32);
-        assert_eq!(s3.source_epoch, 2);
+        assert_eq!(s3.flags, 0);
         assert!(s3.left_mps.is_nan() && s3.right_mps.is_nan());
     }
 
@@ -455,13 +411,10 @@ mod tests {
             );
         }
         let now_low = 100_000 + 5 * 45_946 + 1_000;
-        let _ = w_low.request([0x51; 16], 1, now_low);
-        let s_low = w_low.response(now_low).unwrap();
+        let _ = w_low.request(10, now_low);
+        let (_, s_low) = w_low.response(now_low).unwrap();
         w_low.response_queued(now_low, true);
-        assert!(s_low.left_valid && s_low.right_valid && !s_low.direction_mismatch);
-        assert_eq!(s_low.window_span_us, 150_000);
-        assert_eq!(s_low.left_window_pulses, 3);
-        assert_eq!(s_low.right_window_pulses, 3);
+        assert_eq!(s_low.flags, FLAG_LEFT_VALID | FLAG_RIGHT_VALID);
         assert!((s_low.left_mps - (1.0 / 3.6)).abs() < 0.005);
         assert!((s_low.right_mps - (1.0 / 3.6)).abs() < 0.005);
 
@@ -485,15 +438,9 @@ mod tests {
             );
         }
         let now_high = 1_000_000 + 79 * 459 + 100;
-        let _ = w_high.request([0x52; 16], 1, now_high);
-        let s_high = w_high.response(now_high).unwrap();
-        assert!(s_high.left_valid && s_high.right_valid && !s_high.direction_mismatch);
-        assert_eq!(s_high.left_window_pulses, (WINDOW_CAPACITY - 1) as u32);
-        assert_eq!(s_high.right_window_pulses, (WINDOW_CAPACITY - 1) as u32);
-        assert_eq!(
-            s_high.window_end_tick_us - s_high.window_start_tick_us,
-            63 * 459
-        );
+        let _ = w_high.request(11, now_high);
+        let (_, s_high) = w_high.response(now_high).unwrap();
+        assert_eq!(s_high.flags, FLAG_LEFT_VALID | FLAG_RIGHT_VALID);
         assert!((s_high.left_mps - (100.0 / 3.6)).abs() < 0.06);
         assert!((s_high.right_mps - (100.0 / 3.6)).abs() < 0.06);
     }

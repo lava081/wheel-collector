@@ -1,8 +1,8 @@
-//! Bounded 4-slot transmit queue, physical completion tracking, and periodic timer.
+//! Bounded 4-slot transmit queue and physical completion tracking for wire_v2 frames.
 use wheel_contract::runtime::BootAck;
 use wheel_proto::{
     WireMessage,
-    envelope::{self, ENCODED_CAPACITY, Header, RAW_CAPACITY},
+    envelope::{self, ENCODED_CAPACITY, HEADER_BYTES, Header, RAW_CAPACITY},
 };
 
 pub const TX_SLOTS: usize = 4;
@@ -32,20 +32,13 @@ pub enum Error {
 
 impl TxFrame {
     pub fn message<M: WireMessage>(
-        boot_id: [u8; 16],
-        attempt_sequence: u32,
-        now: u64,
+        seq: u16,
         message: &M,
         completion: Completion,
     ) -> Result<Self, Error> {
-        let mut payload = [0u8; RAW_CAPACITY - 22 - 4];
+        let mut payload = [0u8; RAW_CAPACITY - HEADER_BYTES - 4];
         let n = message.encode(&mut payload).map_err(Error::Payload)?;
-        let header = Header {
-            kind: M::KIND,
-            boot_id,
-            attempt_sequence,
-            clock_us: now,
-        };
+        let header = Header { kind: M::KIND, seq };
         let mut frame = Self {
             data: [0; ENCODED_CAPACITY],
             len: 0,
@@ -106,30 +99,6 @@ impl ActiveTx {
 
     pub fn timed_out(&self, now: u64) -> bool {
         now >= self.started_us.saturating_add(TX_TIMEOUT_US)
-    }
-}
-
-pub struct Periodic {
-    next_us: u64,
-    period_us: u64,
-}
-
-impl Periodic {
-    pub const fn new(first_us: u64, period_us: u64) -> Self {
-        Self {
-            next_us: first_us,
-            period_us,
-        }
-    }
-
-    pub fn due(&mut self, now: u64) -> bool {
-        if now < self.next_us {
-            return false;
-        }
-        let elapsed = now - self.next_us;
-        let steps = elapsed / self.period_us + 1;
-        self.next_us = self.next_us.saturating_add(steps * self.period_us);
-        true
     }
 }
 

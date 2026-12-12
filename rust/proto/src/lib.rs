@@ -1,5 +1,5 @@
-//! Bounded, allocation-free implementation of the v3 Protobuf wire contract.
-//! `rust/proto/tools/generate.py --check` verifies generated types against `protocol/v3/`.
+//! Bounded, allocation-free implementation of the compact wire_v2 Protobuf contract.
+//! `rust/proto/tools/generate.py --check` verifies generated types against `protocol/v2/`.
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -10,17 +10,3 @@ mod generated;
 pub mod protobuf;
 pub use generated::*;
 pub use protobuf::{Bytes, Error, Message, WireMessage};
-
-/// A qualified boot session identifier must contain at least one nonzero byte.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct BootNonce([u8; 16]);
-
-impl BootNonce {
-    pub fn new(bytes: [u8; 16]) -> Option<Self> {
-        (bytes != [0; 16]).then_some(Self(bytes))
-    }
-
-    pub const fn into_bytes(self) -> [u8; 16] {
-        self.0
-    }
-}

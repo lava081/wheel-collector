@@ -1,0 +1,278 @@
+{
+  "schema_name": "Wheel Collector Compact Protobuf wire_v2",
+  "version": 2,
+  "byte_order": "little",
+  "header_bytes": 4,
+  "crc_bytes": 4,
+  "raw_capacity": 128,
+  "encoded_capacity": 132,
+  "header_format": "<BBH",
+  "crc32c": {
+    "polynomial_reflected": "82F63B78",
+    "initial": "FFFFFFFF",
+    "xorout": "FFFFFFFF",
+    "check_123456789": "E3069283"
+  },
+  "enums": {
+    "power_status": [
+      "OK",
+      "BUSY",
+      "TIMEOUT",
+      "ADC_ERROR",
+      "INVALID_REFERENCE",
+      "CALIBRATION_INVALID",
+      "SATURATED",
+      "CLOCK_ERROR",
+      "UNAVAILABLE"
+    ],
+    "wheel_status": [
+      "OK",
+      "NOT_READY",
+      "OVERCAPTURE",
+      "CLOCK_ERROR",
+      "SENSOR_FAULT"
+    ]
+  },
+  "kinds": [
+    {
+      "id": 1,
+      "name": "HELLO",
+      "rate_hz": 0,
+      "enabled": true,
+      "direction": "mcu_to_host",
+      "fields": [
+        {
+          "name": "version",
+          "type": "ascii16"
+        },
+        {
+          "name": "capabilities",
+          "type": "u32"
+        }
+      ],
+      "payload_bytes": 19,
+      "protobuf_max_payload_bytes": 24,
+      "raw_bytes": 32,
+      "wire_max_bytes": 34,
+      "notes": [
+        "On-demand firmware version and capability reply to HELLO_REQ (kind 24); fits in a single 64 B USB FS Bulk packet.",
+        "version carries CARGO_PKG_VERSION (e.g. '2.3.0'); capabilities bit0=host_rx, bit1=collector_only, bit2=on_demand_power, bit3=on_demand_wheel, bit4=on_demand_hello."
+      ]
+    },
+    {
+      "id": 20,
+      "name": "POWER_SAMPLE_REQ",
+      "rate_hz": 0,
+      "enabled": true,
+      "direction": "host_to_mcu",
+      "fields": [],
+      "payload_bytes": 0,
+      "protobuf_max_payload_bytes": 0,
+      "raw_bytes": 8,
+      "wire_max_bytes": 10,
+      "notes": [
+        "Empty-payload on-demand 12V supply ADC query; matched via 16-bit header seq."
+      ]
+    },
+    {
+      "id": 21,
+      "name": "POWER_SAMPLE",
+      "rate_hz": 0,
+      "enabled": true,
+      "direction": "mcu_to_host",
+      "fields": [
+        {
+          "name": "status",
+          "type": "u8",
+          "enum": "power_status",
+          "allowed": [
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8
+          ]
+        },
+        {
+          "name": "sample_tick_us",
+          "type": "u64"
+        },
+        {
+          "name": "input_voltage_v",
+          "type": "f32",
+          "allow_nan": true,
+          "allow_infinity": false
+        },
+        {
+          "name": "vdda_mv",
+          "type": "u16"
+        },
+        {
+          "name": "resolution_bits",
+          "type": "u8",
+          "allowed": [
+            12,
+            16
+          ]
+        }
+      ],
+      "payload_bytes": 16,
+      "protobuf_max_payload_bytes": 26,
+      "raw_bytes": 34,
+      "wire_max_bytes": 36,
+      "notes": [
+        "12V supply ADC reply echoing header seq; fits in a single 64 B USB FS Bulk packet.",
+        "Only status OK qualifies finite input_voltage_v; non-OK carries NaN."
+      ]
+    },
+    {
+      "id": 22,
+      "name": "WHEEL_SAMPLE_REQ",
+      "rate_hz": 0,
+      "enabled": true,
+      "direction": "host_to_mcu",
+      "fields": [],
+      "payload_bytes": 0,
+      "protobuf_max_payload_bytes": 0,
+      "raw_bytes": 8,
+      "wire_max_bytes": 10,
+      "notes": [
+        "Empty-payload on-demand sliding-window wheel speed query; matched via 16-bit header seq."
+      ]
+    },
+    {
+      "id": 23,
+      "name": "WHEEL_SAMPLE",
+      "rate_hz": 0,
+      "enabled": true,
+      "direction": "mcu_to_host",
+      "fields": [
+        {
+          "name": "status",
+          "type": "u8",
+          "enum": "wheel_status",
+          "allowed": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ]
+        },
+        {
+          "name": "sample_tick_us",
+          "type": "u64"
+        },
+        {
+          "name": "left_mps",
+          "type": "f32",
+          "allow_nan": true,
+          "allow_infinity": false
+        },
+        {
+          "name": "right_mps",
+          "type": "f32",
+          "allow_nan": true,
+          "allow_infinity": false
+        },
+        {
+          "name": "left_pulse_count",
+          "type": "u32"
+        },
+        {
+          "name": "right_pulse_count",
+          "type": "u32"
+        },
+        {
+          "name": "left_age_ms",
+          "type": "u32"
+        },
+        {
+          "name": "right_age_ms",
+          "type": "u32"
+        },
+        {
+          "name": "flags",
+          "type": "u8",
+          "allowed_range": [
+            0,
+            7
+          ]
+        }
+      ],
+      "payload_bytes": 34,
+      "protobuf_max_payload_bytes": 49,
+      "raw_bytes": 57,
+      "wire_max_bytes": 59,
+      "notes": [
+        "Compact active query snapshot of 150 ms / 64-pulse sliding-window wheel speed (1 ~ 100 km/h); guaranteed <= 59 B wire (single 64 B USB FS Bulk packet).",
+        "flags bitmap: bit0(1)=left_valid, bit1(2)=right_valid, bit2(4)=direction_mismatch."
+      ]
+    },
+    {
+      "id": 24,
+      "name": "HELLO_REQ",
+      "rate_hz": 0,
+      "enabled": true,
+      "direction": "host_to_mcu",
+      "fields": [],
+      "payload_bytes": 0,
+      "protobuf_max_payload_bytes": 0,
+      "raw_bytes": 8,
+      "wire_max_bytes": 10,
+      "notes": [
+        "Empty-payload on-demand firmware version and capability query; returns HELLO (kind 1) echoing header seq."
+      ]
+    },
+    {
+      "id": 249,
+      "name": "BOOT_ENTER_REQ",
+      "rate_hz": 0,
+      "enabled": true,
+      "direction": "host_to_mcu",
+      "fields": [],
+      "payload_bytes": 0,
+      "protobuf_max_payload_bytes": 0,
+      "raw_bytes": 8,
+      "wire_max_bytes": 10,
+      "notes": [
+        "Empty-payload maintenance request to enter USB CDC Bootloader; deduplicated by header u16 seq."
+      ]
+    },
+    {
+      "id": 250,
+      "name": "BOOT_ENTER_ACK",
+      "rate_hz": 0,
+      "enabled": true,
+      "direction": "mcu_to_host",
+      "fields": [
+        {
+          "name": "status",
+          "type": "u8",
+          "allowed": [
+            0
+          ]
+        }
+      ],
+      "payload_bytes": 1,
+      "protobuf_max_payload_bytes": 2,
+      "raw_bytes": 10,
+      "wire_max_bytes": 12,
+      "notes": [
+        "ACCEPTED=0 echoing header u16 seq; MCU resets into Bootloader only after USB IN packet transmission completes."
+      ]
+    }
+  ],
+  "rules": [
+    "Wire version 2. Uniform 4B header (<BBH): version8(=2), kind8, seq16 (wrapping u16 transaction id); little endian.",
+    "COBS plus delimiter 0; CRC32C Castagnoli reflected 0x82F63B78 init/xor FFFFFFFF covers complete 4B header and protobuf payload.",
+    "Every protobuf scalar is proto2 required, including zero/false. Every request and response frame fits within a single 64B USB FS Bulk packet.",
+    "Zero periodic broadcast and zero boot_nonce authentication; every response echoes the request's u16 seq.",
+    "Only status=0 qualifies finite values; non-OK statuses carry NaN and never masquerade as zero volts or zero speed."
+  ],
+  "payload_encoding": "google_protobuf_proto2_required"
+}
