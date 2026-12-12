@@ -1,6 +1,6 @@
-/* STM32F103C8T6 APP_A partition: 40 KiB minus trailing 32B commit manifest. */
+/* STM32F103C8T6 APP_A partition: 39 KiB (Pages 24..62). Page 63 (0x0800FC00..0x08010000) is dedicated ENV partition. */
 MEMORY {
-  FLASH : ORIGIN = 0x08006000, LENGTH = 40928
+  FLASH : ORIGIN = 0x08006000, LENGTH = 39936
   RAM   : ORIGIN = 0x20000000, LENGTH = 20480
 }
 _stack_start = ORIGIN(RAM) + LENGTH(RAM);

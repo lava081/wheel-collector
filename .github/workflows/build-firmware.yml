@@ -246,7 +246,7 @@ jobs:
 
           ### Firmware ELF Images (LCKFB DiKuoXing STM32F103C8T6)
           - \`wheel-boot.elf\`: Type-C USB CDC-ACM Bootloader (\`0x08000000\`, 24 KiB partition; flash once via \`tools/wheel_flash_factory.py --boot wheel-boot.elf --flash\`).
-          - \`wheel-app-a.elf\`: Dual-channel wheel speed & 12V supply collector \`APP_A\` (\`0x08006000\`, 40 KiB partition; update over Type-C USB CDC via \`tools/wheel_boot_cli.py flash --slot A --image wheel-app-a.elf\`).
+          - \`wheel-app-a.elf\`: Dual-channel wheel speed & 12V supply collector \`APP_A\` (\`0x08006000\`, 39 KiB partition; dedicated 1 KiB \`ENV\` partition at \`0x0800FC00\` stores the 32 B commit manifest without generating firmware; update over Type-C USB CDC via \`tools/wheel_boot_cli.py flash --slot A --image wheel-app-a.elf\`).
 
           ### SHA-256
           \`\`\`text

@@ -8,7 +8,9 @@ use crate::{
     },
     usb_cdc::{self, UsbCdc},
 };
-use wheel_contract::{Flash, Hardware, SECTOR_BYTES, Slot, runtime::marker_valid};
+use wheel_contract::{
+    ENV_BYTES, ENV_ORIGIN, Flash, Hardware, SECTOR_BYTES, Slot, runtime::marker_valid,
+};
 
 const FLASH_ERR_MASK: u32 = (1 << 2) | (1 << 4); // PGERR | WRPRTERR
 
@@ -39,7 +41,7 @@ impl Board {
 
 fn readable(address: u32, length: usize) -> bool {
     let start = Slot::A.origin();
-    let end = start + Slot::A.bytes();
+    let end = ENV_ORIGIN + ENV_BYTES;
     (start..=end).contains(&address) && length <= (end - address) as usize
 }
 

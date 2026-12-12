@@ -48,10 +48,12 @@ python3 rust/proto/tools/generate.py --check
 
 STM32F103C8T6 (`64 KiB` Flash, `1 KiB` pages; `20 KiB` SRAM):
 
-- **`Boot` (`0x0800_0000 .. 0x0800_6000`, `24 KiB`)**:
-  - Auto-boots `APP_A` after `1.5 s` on normal reset if `APP_A`'s trailing `32 B` commit manifest (`0x0800_FFE0 .. 0x0801_0000`, `MANIFEST_MAGIC = 0x314D_3748`), Cortex-M3 vector table, and whole-image CRC-32C pass validation.
+- **`Boot` (`0x0800_0000 .. 0x0800_6000`, `24 KiB`, Pages `0..23`)**:
+  - Auto-boots `APP_A` after `1.5 s` on normal reset if the `32 B` commit manifest stored in the dedicated `ENV` partition (`0x0800_FC00`, `MANIFEST_MAGIC = 0x314D_3748`), Cortex-M3 vector table, and whole-image CRC-32C pass validation.
   - Holds a `30 s` maintenance window when entered via `BOOT_ENTER_REQ` (BKP `DR1..DR8` marker + software reset) or after receiving `H7BL` `INFO`.
   - Before branching to `APP_A`, shuts down USB & `TIM4`, switches `SYSCLK` back to `HSI` with `PLL` disabled, clears NVIC/SysTick, sets `SCB->VTOR = 0x0800_6000`, loads `MSP`, and jumps to `APP_A` `Reset`.
-- **`APP_A` (`0x0800_6000 .. 0x0801_0000`, `40 KiB`)**:
-  - `40,928 B` linkable image area (`0x0800_6000 .. 0x0800_FFE0`) + `32 B` trailing commit manifest (`0x0800_FFE0 .. 0x0801_0000`).
+- **`APP_A` (`0x0800_6000 .. 0x0800_FC00`, `39 KiB`, Pages `24..62`)**:
+  - `39,936 B` page-aligned linkable image area completely isolated from the `ENV` erase page.
   - Updated over Type-C USB CDC using `H7BL` binary packets (`INFO = 1`, `BEGIN = 2`, `DATA = 3` [224 B chunks], `COMMIT = 4`, `RUN = 5`, `ABORT = 6`) via `tools/wheel_boot_cli.py`.
+- **`ENV` (`0x0800_FC00 .. 0x0801_0000`, `1 KiB`, Page `63`, no firmware generated)**:
+  - Independent Flash erase block storing the `32 B` `APP_A` commit manifest at `0x0800_FC00` (erased first on `BEGIN`, written last on `COMMIT`), leaving `992 B` reserved for future non-volatile environment/calibration data.

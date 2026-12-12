@@ -25,7 +25,7 @@ TARGETS = {
     "app-a": {
         "bin": "wheel-app-a",
         "flash_origin": 0x0800_6000,
-        "flash_limit": 0x0800_FFE0,  # 40 KiB - 32B commit manifest
+        "flash_limit": 0x0800_FC00,  # 39 KiB (Pages 24..62); Page 63 is dedicated ENV partition
         "vtor_align": 0x200,
         "irqs": {
             28: "TIM2",

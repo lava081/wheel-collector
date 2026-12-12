@@ -25,7 +25,8 @@ import time
 DEFAULT_PORT = "/dev/wheel_collector"
 SLOT_A_ID = 1
 SLOT_A_ORIGIN = 0x0800_6000
-SLOT_A_CAPACITY = 40 * 1024 - 32  # 40,928 B linkable, trailing 32 B commit manifest
+SLOT_A_CAPACITY = 39 * 1024  # 39,936 B (Pages 24..62); Page 63 (0x0800FC00) is dedicated ENV partition
+ENV_ORIGIN = 0x0800_FC00
 SRAM_ORIGIN = 0x2000_0000
 SRAM_END = 0x2000_5000
 DATA_CHUNK = 224
@@ -420,11 +421,11 @@ def cmd_plan(args: argparse.Namespace) -> int:
     image = parse_elf_or_bin(args.image)
     crc = crc32c(image)
     chunks = (len(image) + DATA_CHUNK - 1) // DATA_CHUNK
-    pages = (len(image) + 32 + 1023) // 1024
+    pages = (len(image) + 1023) // 1024
     print(
         f"[wheel_boot_cli:plan] OK slot=A origin=0x{SLOT_A_ORIGIN:08x} "
         f"bytes={len(image)}/{SLOT_A_CAPACITY} ({100.0 * len(image) / SLOT_A_CAPACITY:.1f}%) "
-        f"pages_1k={pages} chunks={chunks} crc32c=0x{crc:08x}"
+        f"pages_1k={pages}/39 env=0x{ENV_ORIGIN:08x}(1KiB) chunks={chunks} crc32c=0x{crc:08x}"
     )
     return 0
 

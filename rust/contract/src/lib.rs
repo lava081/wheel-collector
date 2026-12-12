@@ -16,11 +16,17 @@ pub const USB_SERIAL_FIXED: &str = "wheel-collector-v1";
 pub const TICK_HZ: u32 = 1_000_000;
 pub const NOMINAL_CDC_BAUD: u32 = 460_800;
 
-/// STM32F103 medium-density Flash layout:
-/// - Boot:  0x0800_0000 .. 0x0800_6000 (24 KiB, 24 x 1 KiB pages)
-/// - APP_A: 0x0800_6000 .. 0x0801_0000 (40 KiB, linkable 40 KiB - 32B, trailing 32B commit manifest)
+/// STM32F103 medium-density Flash layout (64 KiB, 64 x 1 KiB pages):
+/// - Boot:  0x0800_0000 .. 0x0800_6000 (24 KiB, Pages 0..23)
+/// - APP_A: 0x0800_6000 .. 0x0800_FC00 (39 KiB, Pages 24..62, 100% page-aligned firmware slot)
+/// - ENV:   0x0800_FC00 .. 0x0801_0000 (1 KiB, Page 63, independent erase block; stores 32B commit
+///   manifest at 0x0800_FC00 + reserved non-volatile metadata space, no firmware generated)
 pub const BOOT_ORIGIN: u32 = 0x0800_0000;
 pub const BOOT_BYTES: u32 = 24 * 1024;
+pub const APP_A_ORIGIN: u32 = 0x0800_6000;
+pub const APP_A_BYTES: u32 = 39 * 1024;
+pub const ENV_ORIGIN: u32 = 0x0800_fc00;
+pub const ENV_BYTES: u32 = 1024;
 pub const SECTOR_BYTES: u32 = 1024;
 pub const SRAM_ORIGIN: u32 = 0x2000_0000;
 pub const SRAM_END: u32 = 0x2000_5000;
@@ -55,19 +61,19 @@ impl Slot {
     }
 
     pub const fn origin(self) -> u32 {
-        0x0800_6000
+        APP_A_ORIGIN
     }
 
     pub const fn bytes(self) -> u32 {
-        40 * 1024
+        APP_A_BYTES
     }
 
     pub const fn capacity(self) -> u32 {
-        self.bytes() - MANIFEST_BYTES
+        APP_A_BYTES
     }
 
     pub const fn manifest(self) -> u32 {
-        self.origin() + self.capacity()
+        ENV_ORIGIN
     }
 }
 
@@ -491,14 +497,14 @@ impl Core {
                 self.claimed = true;
                 self.run = None;
                 self.state = Transfer::Committed { slot, offset: 0 };
-                // Erase manifest page first so an interrupted update never boots a half-erased slot.
-                let last_page = slot.origin() + slot.bytes() - SECTOR_BYTES;
-                if f.erase_page(last_page).is_err() {
+                // Erase dedicated ENV partition page first so an interrupted update never boots a half-erased slot.
+                if f.erase_page(slot.manifest()).is_err() {
                     self.fault();
                     return Status::Flash;
                 }
+                let slot_end = slot.origin() + slot.bytes();
                 let mut page = slot.origin();
-                while page < last_page {
+                while page < slot_end {
                     if f.erase_page(page).is_err() {
                         self.fault();
                         return Status::Flash;
@@ -725,6 +731,10 @@ mod tests {
 
     #[test]
     fn bootloader_flash_commit_and_run_roundtrip() {
+        assert_eq!(Slot::A.origin(), 0x0800_6000);
+        assert_eq!(Slot::A.capacity(), 39 * 1024);
+        assert_eq!(Slot::A.manifest(), ENV_ORIGIN);
+        assert_eq!(ENV_ORIGIN, 0x0800_fc00);
         let mut flash = MemFlash::new();
         let mut core = Core::new(0x1234_5678);
         assert!(!core.default_due(false, 100, 100, 1_500));

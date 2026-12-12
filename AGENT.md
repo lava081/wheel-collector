@@ -3,9 +3,10 @@
 ## Scope & Architecture
 
 - **Target Hardware**: LCKFB DiKuoXing (`立创·地阔星`) STM32F103C8T6 core board (`8 MHz` HSE -> `72 MHz` PLL, `64 KiB` Flash, `20 KiB` SRAM, onboard Type-C wired directly to native USB FS `PA11 / PA12`, active-low user LED on `PC13`).
-- **Dual-Partition Flash Layout (`64 KiB`)**:
-  - `Boot` (`0x0800_0000 .. 0x0800_6000`, `24 KiB`): `H7BL` USB CDC-ACM bootloader, `32 B` trailing manifest & CRC-32C verifier, clean `HSI` + `SCB->VTOR = 0x0800_6000` handoff.
-  - `APP_A` (`0x0800_6000 .. 0x0801_0000`, `40 KiB`, `40,928 B` linkable + `32 B` manifest): foreground `no_std` collector providing active-polled dual-channel wheel speed (`PA0 / TIM2_CH1` left, `PA6 / TIM3_CH1` right via external `LMV393` Schmitt comparator frontend) and 12V supply monitoring (`PB0 / ADC1_IN8` + internal `VREFINT`).
+- **Flash Partition Layout (`64 KiB`, `64 x 1 KiB` pages)**:
+  - `Boot` (`0x0800_0000 .. 0x0800_6000`, `24 KiB`, Pages `0..23`): `H7BL` USB CDC-ACM bootloader, `ENV` manifest & whole-image CRC-32C verifier, clean `HSI` + `SCB->VTOR = 0x0800_6000` handoff.
+  - `APP_A` (`0x0800_6000 .. 0x0800_FC00`, `39 KiB`, Pages `24..62`): foreground `no_std` collector providing active-polled dual-channel wheel speed (`PA0 / TIM2_CH1` left, `PA6 / TIM3_CH1` right via external `LMV393` Schmitt comparator frontend) and 12V supply monitoring (`PB0 / ADC1_IN8` + internal `VREFINT`).
+  - `ENV` (`0x0800_FC00 .. 0x0801_0000`, `1 KiB`, Page `63`, no firmware generated): independent Flash erase block holding the `32 B` `APP_A` commit manifest at `0x0800_FC00` plus `992 B` reserved for non-volatile parameters.
 - **Mass-Production Unified Enumeration**:
   - Both `Boot` and `APP_A` MUST keep constant USB descriptors (`VID = 0x0483`, `PID = 0x5740`, `manufacturer = "yinxicar"`, `product = "wheel-collector"`, `serial_number = "wheel-collector-v1"`). Never embed per-chip UID into USB `iSerialNumber`; expose the 96-bit UID exclusively in Protobuf `HELLO.device_uid` so `udev/99-wheel-collector.rules` maps every flashed board to `/dev/wheel_collector`.
 

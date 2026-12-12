@@ -7,7 +7,7 @@
 - **职责精简与主动查询**：承袭 `H743_Localization_Fusion_CAN` 的 `wire_v3`（COBS + CRC-32C + `no_std` Protobuf）事务模型，裁剪全部 GNSS/IMU/CAN 模块，专职提供上位机按需轮询的 **双通道前轮速度（`WHEEL_SAMPLE_REQ/22 -> WHEEL_SAMPLE/23`）** 与 **12V 输入电压（`POWER_SAMPLE_REQ/20 -> POWER_SAMPLE/21`）**。
 - **硬件级 `1 μs` 脉宽方向解码 + 滑动窗口 M/T 测速**：外置双路开集比较器 `LMV393` 构成带迟滞的施密特整形前端，接入 STM32F103 `TIM2_CH1 (PA0)` 与 `TIM3_CH1 (PA6)` 硬件 PWM 双沿输入捕获，精准识别正反转脉宽（短脉冲 `50..=130 μs`、长脉冲 `140..=230 μs`，连续 3 脉冲锁存方向）并在 `100 ms` 滑动时间窗内以纯 64 位定点/单精度完成无 FPU 低延迟测速。
 - **量产级单条 `udev` 统一枚举**：`Boot` 与 `APP_A` 固化完全相同的 USB 描述符（`0483:5740`，`product="wheel-collector"`，固定 `serial="wheel-collector-v1"`），真 96-bit 芯片 UID 仅通过 Protobuf `HELLO.device_uid` 上报；单条 `udev/99-wheel-collector.rules` 即可将任意批次核心板在任意 USB 口统一固定为 `/dev/wheel_collector`。
-- **`Boot / APP_A` 双分区与零工具链在线升级**：`Boot`（`24 KiB`）校验尾部 `32 B` 提交清单与整包 CRC-32C，`APP_A`（`40 KiB`）支持 `BOOT_ENTER_REQ (249)` 免按键热切回 `Boot` 并通过纯 Python 3 标准库脚本直接解析 `.elf` 在线刷写。
+- **`Boot / APP_A / ENV` 独立块分区与零工具链在线升级**：`Boot`（`24 KiB`）、`APP_A`（`39 KiB`）与独立 `ENV` 元数据块（`1 KiB`，不生成固件，存放 `32 B` 提交清单）严格按 Flash 页隔离；`APP_A` 支持 `BOOT_ENTER_REQ (249)` 免按键热切回 `Boot` 并通过纯 Python 3 标准库脚本直接解析 `.elf` 在线刷写。
 - **自动化 GitHub Actions 编译、审计与发版**：每次推送 `main` 并行完成协议一致性检查、宿主机单元测试、双目标 `clippy -D warnings`、ELF 段/中断向量静态边界审计、Unicorn Cortex-M3 `Reset -> main` 启动仿真，并自动发布 `wheel-boot.elf` 与 `wheel-app-a.elf` 到 GitHub Releases。
 
 ## 硬件引脚与前端电路
@@ -20,12 +20,13 @@
 | 12V 供电电压监测 | `PB0` | `ADC1_IN8` + 内部 `ADC1_IN17 (VREFINT)` | `100 kΩ / 10 kΩ`（`11:1` 分压）`\|\| 100 nF` 滤波，注意使用独立无板载 LED 的 `PB0` |
 | 运行/连接状态指示 | `PC13` | `GPIOC_13` | 核心板板载低电平点亮 LED（USB CDC 打开 DTR 时常亮） |
 
-## Flash 双分区布局（STM32F103C8T6 `64 KiB` Flash / `20 KiB` SRAM）
+## Flash 分区布局（STM32F103C8T6 `64 KiB` Flash / `20 KiB` SRAM）
 
-| 分区 | 起始地址 | 容量 | 说明 |
-| --- | --- | --- | --- |
-| `Boot` | `0x0800_0000` | `24 KiB`（24 页 × `1 KiB`） | `wheel-boot.elf`：`H7BL` USB CDC 升级器，正常复位 `1.5 s` 自动校验跳转 `APP_A`，升级请求保持 `30 s` 窗口 |
-| `APP_A` | `0x0800_6000` | `40 KiB`（可链接 `40,928 B` + 尾部 `32 B` 清单） | `wheel-app-a.elf`：`wire_v3` 轮速与 12V 采集固件，清单位于 `0x0800_FFE0 .. 0x0801_0000` |
+| 分区 | 地址范围 | 容量 | 产物 | 说明 |
+| --- | --- | --- | --- | --- |
+| `Boot` | `0x0800_0000 .. 0x0800_6000` | `24 KiB`（Pages `0..23`） | `wheel-boot.elf` | `H7BL` USB CDC 升级器，正常复位 `1.5 s` 自动校验跳转 `APP_A`，升级请求保持 `30 s` 窗口 |
+| `APP_A` | `0x0800_6000 .. 0x0800_FC00` | `39 KiB`（Pages `24..62`） | `wheel-app-a.elf` | `wire_v3` 轮速与 12V 采集固件，严格页对齐，与 `ENV` 物理擦除页完全隔离 |
+| `ENV` | `0x0800_FC00 .. 0x0801_0000` | `1 KiB`（Page `63`） | 不生成固件 | 独立元数据擦除块：`0x0800_FC00` 存放 `32 B` `APP_A` 提交清单，页内剩余 `992 B` 预留给非易失环境/标定参数 |
 
 ## 量产部署与日常升级流程（宿主机零编译工具链）
 

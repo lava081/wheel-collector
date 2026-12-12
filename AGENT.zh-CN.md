@@ -3,9 +3,10 @@
 ## 职责边界与分区架构
 
 - **目标硬件**：立创·地阔星（`LCKFB-DKX-STM32F103C8T6`）核心板（`8 MHz` HSE 倍频至 `72 MHz` PLL，`64 KiB` Flash，`20 KiB` SRAM，板载 Type-C 直连原生全速 USB `PA11 / PA12`，`PC13` 低电平有效状态灯）。
-- **双分区 Flash 布局（`64 KiB`）**：
-  - `Boot`（`0x0800_0000 .. 0x0800_6000`，`24 KiB`）：`H7BL` USB CDC-ACM 引导程序、尾部 `32 B` 提交清单与整包 CRC-32C 校验、跳转前复位 USB/`TIM4` 并回切 `HSI` 与设置 `SCB->VTOR = 0x0800_6000`。
-  - `APP_A`（`0x0800_6000 .. 0x0801_0000`，`40 KiB`，可链接空间 `40,928 B` + 尾部 `32 B` 清单）：纯同步 `no_std` 采集器，仅提供上位机主动轮询的**双通道轮速查询**（外置 `LMV393` 迟滞比较器接入 `PA0 / TIM2_CH1` 左轮、`PA6 / TIM3_CH1` 右轮 `1 MHz` 硬件双沿捕获）与 **12V 供电电压查询**（`PB0 / ADC1_IN8` + 内部 `VREFINT` 比例校准）。
+- **Flash 分区布局（`64 KiB`，64 页 × `1 KiB`）**：
+  - `Boot`（`0x0800_0000 .. 0x0800_6000`，`24 KiB`，Pages `0..23`）：`H7BL` USB CDC-ACM 引导程序、读取 `ENV` 分区提交清单并校验 `APP_A` 整包 CRC-32C、跳转前复位 USB/`TIM4` 并回切 `HSI` 与设置 `SCB->VTOR = 0x0800_6000`。
+  - `APP_A`（`0x0800_6000 .. 0x0800_FC00`，`39 KiB`，Pages `24..62`）：纯同步 `no_std` 采集器，严格按页隔离于 `ENV` 之外，仅提供上位机主动轮询的**双通道轮速查询**（外置 `LMV393` 迟滞比较器接入 `PA0 / TIM2_CH1` 左轮、`PA6 / TIM3_CH1` 右轮 `1 MHz` 硬件双沿捕获）与 **12V 供电电压查询**（`PB0 / ADC1_IN8` + 内部 `VREFINT` 比例校准）。
+  - `ENV`（`0x0800_FC00 .. 0x0801_0000`，`1 KiB`，Page `63`，不生成固件）：独立物理擦除块，在 `0x0800_FC00` 存放 `32 B` `APP_A` 提交清单，页内剩余 `992 B` 预留给后续非易失环境/标定参数。
 - **量产统一枚举约束**：
   - `Boot` 与 `APP_A` 必须保持完全一致且恒定的 USB 描述符（`VID = 0x0483`、`PID = 0x5740`、`manufacturer = "yinxicar"`、`product = "wheel-collector"`、`serial_number = "wheel-collector-v1"`）。严禁将芯片 UID 写入 USB `iSerialNumber`，96-bit 芯片唯一 ID 仅在 Protobuf `HELLO.device_uid` 中上报，确保单条 `udev/99-wheel-collector.rules` 将任意刷写该固件的核心板统一映射为 `/dev/wheel_collector`。
 
