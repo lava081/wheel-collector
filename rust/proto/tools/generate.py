@@ -84,7 +84,7 @@ for name, body in messages:
             elif f.get('type') in ('u8', 'u16', 'i8', 'i16'):
                 bounds = {'u8': (0, 255), 'u16': (0, 65535), 'i8': (-128, 127), 'i16': (-32768, 32767)}[f['type']]
                 lines.append(f'        if !({bounds[0]}..={bounds[1]}).contains(&{expr}) {{ return Err(Error::Domain); }}')
-    if name in ('POWER_SAMPLE_REQ', 'WHEEL_SAMPLE_REQ', 'BOOT_ENTER_REQ', 'BOOT_ENTER_ACK'):
+    if name in ('HELLO_REQ', 'POWER_SAMPLE_REQ', 'WHEEL_SAMPLE_REQ', 'BOOT_ENTER_REQ', 'BOOT_ENTER_ACK'):
         lines.append('        if self.request_nonce == [0; 16] { return Err(Error::Domain); }')
     elif name == 'POWER_SAMPLE':
         lines += [

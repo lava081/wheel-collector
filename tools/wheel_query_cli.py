@@ -25,6 +25,8 @@ KIND_POWER_SAMPLE_REQ = 20
 KIND_POWER_SAMPLE = 21
 KIND_WHEEL_SAMPLE_REQ = 22
 KIND_WHEEL_SAMPLE = 23
+KIND_HELLO_REQ = 24
+ZERO_BOOT_ID = b"\x00" * 16
 
 
 def read_varint(buf: bytes, pos: int) -> tuple[int, int]:
@@ -167,8 +169,11 @@ def run_self_test() -> int:
     kind, bid, seq, _, pl = parsed
     assert kind == KIND_WHEEL_SAMPLE_REQ and bid == boot_id and seq == 7
     assert decode_pb_fields(pl)[1][1] == nonce
-    assert parse_build_version("wheel-collector-2.1.0-abc1234") == ("2.1.0", "abc1234")
-    assert parse_build_version("wheel-collector-2.1.0") == ("2.1.0", None)
+    hframe = encode_normal_req(KIND_HELLO_REQ, ZERO_BOOT_ID, 1, nonce)
+    hparsed = decode_normal_frame(hframe[:-1])
+    assert hparsed is not None and hparsed[0] == KIND_HELLO_REQ and hparsed[1] == ZERO_BOOT_ID
+    assert parse_build_version("wheel-collector-2.2.0-abc1234") == ("2.2.0", "abc1234")
+    assert parse_build_version("wheel-collector-2.2.0") == ("2.2.0", None)
     print("[wheel_query_cli:self-test] OK")
     return 0
 
@@ -186,45 +191,42 @@ def main() -> int:
         return run_self_test()
 
     rx_buf = bytearray()
-    boot_id: bytes | None = None
-    hello_info: dict[str, Any] | None = None
+    boot_id = ZERO_BOOT_ID
     seq = 1
 
     with RawCdcPort(args.port) as port:
-        # Step 1: discover active boot_id from HELLO
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline and boot_id is None:
-            rx_buf.extend(port.read_some(0.15))
-            while 0 in rx_buf:
-                idx = rx_buf.index(0)
-                enc = bytes(rx_buf[:idx])
-                del rx_buf[: idx + 1]
-                parsed = decode_normal_frame(enc) if enc else None
-                if parsed and parsed[0] == KIND_HELLO:
-                    hello_info = decode_hello(parsed[4])
-                    if hello_info["boot_valid"]:
-                        boot_id = parsed[1]
+        if args.mode in ("hello", "version"):
+            nonce = secrets.token_bytes(15) + b"\x01"
+            port.write_all(encode_normal_req(KIND_HELLO_REQ, boot_id, seq, nonce), timeout=0.5)
+            seq += 1
+            hello_info: dict[str, Any] | None = None
+            deadline = time.monotonic() + 1.0
+            while time.monotonic() < deadline and hello_info is None:
+                rx_buf.extend(port.read_some(0.05))
+                while 0 in rx_buf:
+                    idx = rx_buf.index(0)
+                    enc = bytes(rx_buf[:idx])
+                    del rx_buf[: idx + 1]
+                    parsed = decode_normal_frame(enc) if enc else None
+                    if parsed and parsed[0] == KIND_HELLO:
+                        hello_info = decode_hello(parsed[4])
                         break
-
-        if boot_id is None or hello_info is None:
-            raise SystemExit(f"Did not receive valid APP_A HELLO on {args.port}")
-
-        if args.mode == "hello":
-            print(json.dumps({"hello": hello_info}, ensure_ascii=False))
-            return 0
-
-        if args.mode == "version":
-            print(
-                json.dumps(
-                    {
-                        "firmware_version": hello_info["firmware_version"],
-                        "git_sha": hello_info["git_sha"],
-                        "build": hello_info["build"],
-                        "device_uid_hex": hello_info["device_uid_hex"],
-                    },
-                    ensure_ascii=False,
+            if hello_info is None:
+                raise SystemExit(f"Did not receive HELLO reply to HELLO_REQ on {args.port}")
+            if args.mode == "hello":
+                print(json.dumps({"hello": hello_info}, ensure_ascii=False))
+            else:
+                print(
+                    json.dumps(
+                        {
+                            "firmware_version": hello_info["firmware_version"],
+                            "git_sha": hello_info["git_sha"],
+                            "build": hello_info["build"],
+                            "device_uid_hex": hello_info["device_uid_hex"],
+                        },
+                        ensure_ascii=False,
+                    )
                 )
-            )
             return 0
 
         cycles = 0

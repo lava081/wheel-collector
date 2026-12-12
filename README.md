@@ -4,7 +4,7 @@
 
 ## 核心特性
 
-- **职责精简与主动查询**：承袭 `H743_Localization_Fusion_CAN` 的 `wire_v3`（COBS + CRC-32C + `no_std` Protobuf）事务模型，裁剪全部 GNSS/IMU/CAN 模块，专职提供上位机按需轮询的 **双通道前轮速度（`WHEEL_SAMPLE_REQ/22 -> WHEEL_SAMPLE/23`）** 与 **12V 输入电压（`POWER_SAMPLE_REQ/20 -> POWER_SAMPLE/21`）**。
+- **职责精简、零广播零鉴权主动查询**：基于 `wire_v3`（COBS + CRC-32C + `no_std` Protobuf）同 proto 演进，取消周期 `HELLO` 广播与 `boot_nonce` 会话鉴权以节约通信开销；打开 `/dev/wheel_collector` 即可直接一问一答查询 **板侧版本/信息（`HELLO_REQ/24 -> HELLO/1`）**、**双通道前轮速度（`WHEEL_SAMPLE_REQ/22 -> WHEEL_SAMPLE/23`）** 与 **12V 输入电压（`POWER_SAMPLE_REQ/20 -> POWER_SAMPLE/21`）**。
 - **硬件级 `1 μs` 脉宽方向解码 + 滑动窗口 M/T 测速**：外置双路开集比较器 `LMV393` 构成带迟滞的施密特整形前端，接入 STM32F103 `TIM2_CH1 (PA0)` 与 `TIM3_CH1 (PA6)` 硬件 PWM 双沿输入捕获，精准识别正反转脉宽（短脉冲 `50..=130 μs`、长脉冲 `140..=230 μs`，连续 3 脉冲锁存方向）并在 `150 ms` / `64` 脉冲双封顶滑动窗内（覆盖 `1 ~ 100 km/h`）以纯 64 位定点/单精度完成无 FPU 低延迟测速。
 - **量产级单条 `udev` 统一枚举**：`Boot` 与 `APP_A` 固化完全相同的 USB 描述符（`0483:5740`，`product="wheel-collector"`，固定 `serial="wheel-collector-v1"`），真 96-bit 芯片 UID 仅通过 Protobuf `HELLO.device_uid` 上报；单条 `udev/99-wheel-collector.rules` 即可将任意批次核心板在任意 USB 口统一固定为 `/dev/wheel_collector`。
 - **`Boot / APP_A / ENV` 独立块分区与零工具链在线升级**：`Boot`（`24 KiB`）、`APP_A`（`39 KiB`）与独立 `ENV` 元数据块（`1 KiB`，不生成固件，存放 `32 B` 提交清单）严格按 Flash 页隔离；`APP_A` 支持 `BOOT_ENTER_REQ (249)` 免按键热切回 `Boot` 并通过纯 Python 3 标准库脚本直接解析 `.elf` 在线刷写。

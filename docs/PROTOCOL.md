@@ -19,7 +19,7 @@ Before enabling the USB transceiver on startup or reset, both `Boot` and `APP_A`
 Every `APP_A` packet is COBS-encoded and terminated by a single `0x00` delimiter (`RAW_CAPACITY = 256`, `ENCODED_CAPACITY = 260`).
 
 - **Normal envelope (`<BB16sIQ` = `30 B` header + Protobuf payload + `4 B` little-endian CRC-32C)**:
-  - Used by `HELLO (1)`, `POWER_SAMPLE_REQ (20)`, `POWER_SAMPLE (21)`, `WHEEL_SAMPLE_REQ (22)`, and `WHEEL_SAMPLE (23)`.
+  - Used by `HELLO (1)`, `POWER_SAMPLE_REQ (20)`, `POWER_SAMPLE (21)`, `WHEEL_SAMPLE_REQ (22)`, `WHEEL_SAMPLE (23)`, and `HELLO_REQ (24)`.
   - Fields: `wire_version = 3` (`u8`), `kind` (`u8`), `boot_id` (`[u8; 16]`), `sequence` (`u32`), `tx_tick_us` (`u64`).
 - **Transaction envelope (`<BB16sI` = `22 B` header + Protobuf payload + `4 B` little-endian CRC-32C)**:
   - Used by `BOOT_ENTER_REQ (249)` and `BOOT_ENTER_ACK (250)`.
@@ -29,12 +29,13 @@ Every `APP_A` packet is COBS-encoded and terminated by a single `0x00` delimiter
 
 | Kind ID | Message | Direction | Summary |
 | --- | --- | --- | --- |
-| `1` | `HELLO` | `MCU -> Host` (`1 Hz` while CDC DTR active) | Reports `boot_valid`, `boot_id` (in envelope), `device_uid` (`12 B`), `build` (`wheel-collector-<MAJOR.MINOR.PATCH>[-<short-sha>]` board firmware version query), `tick_hz = 1_000_000`, `capabilities = 0x0F` |
-| `20` | `POWER_SAMPLE_REQ` | `Host -> MCU` | Nonzero 16-byte `request_nonce`; header `boot_id` must match active `HELLO` `boot_id` |
+| `1` | `HELLO` | `MCU -> Host` (on-demand reply to `HELLO_REQ`, zero periodic broadcast) | Reports `boot_valid`, `boot_id` (informational in envelope), `device_uid` (`12 B`), `build` (`wheel-collector-<MAJOR.MINOR.PATCH>[-<short-sha>]` board firmware version query), `tick_hz = 1_000_000`, `capabilities = 0x1F` |
+| `20` | `POWER_SAMPLE_REQ` | `Host -> MCU` | Nonzero 16-byte `request_nonce`; no `boot_id` session authentication required (host may send all-zero `boot_id`) |
 | `21` | `POWER_SAMPLE` | `MCU -> Host` | Echoes `echo_nonce`, `status` (`Wire_power_status`), `sample_tick_us`, calibrated `input_voltage_v` (`11:1` divider on `PB0 / ADC1_IN8` calibrated against `VREFINT / ADC1_IN17`), `raw_pc1`, `raw_ref`, `vdda_mv`, `resolution_bits = 12` |
-| `22` | `WHEEL_SAMPLE_REQ` | `Host -> MCU` | Nonzero 16-byte `request_nonce`; header `boot_id` must match active `HELLO` `boot_id` |
+| `22` | `WHEEL_SAMPLE_REQ` | `Host -> MCU` | Nonzero 16-byte `request_nonce`; no `boot_id` session authentication required (host may send all-zero `boot_id`) |
 | `23` | `WHEEL_SAMPLE` | `MCU -> Host` | Echoes `echo_nonce`, `status` (`Wire_wheel_status`), `150 ms` / 64-pulse dual-capped sliding-window (`1 ~ 100 km/h`) `left_mps` / `right_mps` (`0.650 m` nominal wheel diameter, `160` events/rev, pulse-width forward/reverse sign), window bounds, cumulative `left_pulse_count` / `right_pulse_count`, `left_age_ms` / `right_age_ms`, `left_valid` / `right_valid`, `direction_mismatch`, `event_time_valid` |
-| `249` | `BOOT_ENTER_REQ` | `Host -> MCU` | Nonzero 16-byte `request_nonce`; arms BKP `DR1..DR8` boot-entry marker after `BOOT_ENTER_ACK` is ACKed by USB host |
+| `24` | `HELLO_REQ` | `Host -> MCU` | Nonzero 16-byte `request_nonce`; queries `HELLO (1)` on demand without `boot_id` authentication |
+| `249` | `BOOT_ENTER_REQ` | `Host -> MCU` | Nonzero 16-byte `request_nonce` (no `boot_id` authentication required); arms BKP `DR1..DR8` boot-entry marker after `BOOT_ENTER_ACK` is ACKed by USB host |
 | `250` | `BOOT_ENTER_ACK` | `MCU -> Host` | Confirms `request_nonce` (`status = 0`); MCU resets into `Boot` only after Bulk IN PMA flush |
 
 Regenerate or check `rust/proto/src/generated.rs` whenever `protocol/v3/h743.proto` or `protocol/v3/schema.json` changes:

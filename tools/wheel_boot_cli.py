@@ -340,13 +340,25 @@ def encode_boot_enter_req(boot_id: bytes, attempt_seq: int, nonce: bytes) -> byt
 def try_enter_boot_from_app(port: RawCdcPort, timeout: float = 3.0) -> bool:
     buf = bytearray()
     deadline = time.monotonic() + timeout
-    boot_id: bytes | None = None
+    boot_id = b"\x00" * 16
     nonce = secrets.token_bytes(15) + b"\x01"
     attempt_seq = 1
     next_send = 0.0
 
     while time.monotonic() < deadline:
-        chunk = port.read_some(0.1)
+        now = time.monotonic()
+        if now >= next_send:
+            try:
+                port.write_all(encode_boot_enter_req(boot_id, attempt_seq, nonce), timeout=0.5)
+            except OSError:
+                return True
+            attempt_seq += 1
+            next_send = now + 0.25
+
+        try:
+            chunk = port.read_some(0.05)
+        except OSError:
+            return True
         if chunk:
             buf.extend(chunk)
             while 0 in buf:
@@ -363,22 +375,8 @@ def try_enter_boot_from_app(port: RawCdcPort, timeout: float = 3.0) -> bool:
                     continue
                 if crc32c(raw[:-4]) != struct.unpack_from("<I", raw, len(raw) - 4)[0]:
                     continue
-                kind = raw[1]
-                if kind == KIND_HELLO and len(raw) >= 34:
-                    candidate_boot = raw[2:18]
-                    if candidate_boot != b"\x00" * 16:
-                        boot_id = candidate_boot
-                elif kind == KIND_BOOT_ENTER_ACK and len(raw) >= 26:
+                if raw[1] == KIND_BOOT_ENTER_ACK and len(raw) >= 26:
                     return True
-
-        now = time.monotonic()
-        if boot_id is not None and now >= next_send:
-            try:
-                port.write_all(encode_boot_enter_req(boot_id, attempt_seq, nonce), timeout=0.5)
-            except OSError:
-                return True
-            attempt_seq += 1
-            next_send = now + 0.25
     return False
 
 

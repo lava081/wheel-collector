@@ -46,9 +46,8 @@ impl BootEnter {
         nonce: [u8; 16],
         now_ms: u32,
     ) -> bool {
+        let _ = (boot_id, self.boot_id);
         if transaction_id == 0
-            || boot_id != self.boot_id
-            || self.boot_id == [0; 16]
             || nonce == [0; 16]
             || self.pending.is_some()
             || self.history[..self.used].contains(&nonce)
@@ -61,7 +60,7 @@ impl BootEnter {
         self.pending = Some(Pending {
             ack: BootAck {
                 transaction_id,
-                boot_id,
+                boot_id: self.boot_id,
                 nonce,
             },
             began: now_ms,

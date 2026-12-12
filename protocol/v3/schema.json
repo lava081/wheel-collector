@@ -37,7 +37,7 @@
     {
       "id": 1,
       "name": "HELLO",
-      "rate_hz": 1,
+      "rate_hz": 0,
       "enabled": true,
       "fields": [
         {
@@ -82,9 +82,10 @@
       "raw_bytes": 139,
       "wire_max_bytes": 141,
       "notes": [
-        "1 Hz session announcement over USB CDC-ACM; carries 128-bit boot_id in header and 96-bit STM32 UID in payload.",
-        "capabilities bit0(1)=host_rx, bit1(2)=collector_only, bit2(4)=on_demand_power, bit3(8)=on_demand_wheel."
-      ]
+        "On-demand board identity & firmware version reply to HELLO_REQ (kind 24) over USB CDC-ACM; no periodic broadcast.",
+        "capabilities bit0(1)=host_rx, bit1(2)=collector_only, bit2(4)=on_demand_power, bit3(8)=on_demand_wheel, bit4(16)=on_demand_hello."
+      ],
+      "direction": "mcu_to_host"
     },
     {
       "id": 20,
@@ -103,7 +104,7 @@
       "raw_bytes": 52,
       "wire_max_bytes": 54,
       "notes": [
-        "On-demand 12V supply ADC request bound to current MCU boot nonce in the normal 30B envelope.",
+        "On-demand 12V supply ADC request in the normal 30B envelope (no boot_nonce session authentication required).",
         "Nonzero request_nonce identifies one host transaction; duplicate pending/recent nonce is idempotent."
       ]
     },
@@ -191,7 +192,7 @@
       "raw_bytes": 52,
       "wire_max_bytes": 54,
       "notes": [
-        "On-demand sliding-window wheel speed query bound to current MCU boot nonce in the normal 30B envelope."
+        "On-demand sliding-window wheel speed query in the normal 30B envelope (no boot_nonce session authentication required)."
       ]
     },
     {
@@ -320,6 +321,26 @@
       ]
     },
     {
+      "id": 24,
+      "name": "HELLO_REQ",
+      "rate_hz": 0,
+      "enabled": true,
+      "direction": "host_to_mcu",
+      "fields": [
+        {
+          "name": "request_nonce",
+          "type": "bytes16"
+        }
+      ],
+      "payload_bytes": 16,
+      "protobuf_max_payload_bytes": 18,
+      "raw_bytes": 52,
+      "wire_max_bytes": 54,
+      "notes": [
+        "On-demand board identity and firmware version query (returns HELLO kind 1; no boot_nonce session authentication required)."
+      ]
+    },
+    {
       "id": 249,
       "name": "BOOT_ENTER_REQ",
       "rate_hz": 0,
@@ -337,7 +358,7 @@
       "raw_bytes": 44,
       "wire_max_bytes": 46,
       "notes": [
-        "Explicit maintenance request bound to current MCU boot nonce to enter USB CDC Bootloader."
+        "Explicit maintenance request to enter USB CDC Bootloader (no boot_nonce session authentication required)."
       ]
     },
     {
@@ -373,7 +394,7 @@
     "Wire version 3. Normal header 30B: version8, kind8, boot_nonce128, per-kind attempt sequence32, monotonic report_tick_us64; little endian.",
     "COBS plus delimiter 0; CRC32C Castagnoli reflected 0x82F63B78 init/xor FFFFFFFF covers complete raw header and protobuf payload.",
     "Every protobuf scalar is proto2 required, including false/zero/unknown. Unknown, duplicate, missing required, or out-of-domain fields are rejected.",
-    "POWER_SAMPLE_REQ(20)/POWER_SAMPLE(21) and WHEEL_SAMPLE_REQ(22)/WHEEL_SAMPLE(23) match current nonzero MCU boot nonce and nonzero 128-bit request_nonce.",
+    "Pure on-demand request-response with zero periodic broadcast and no boot_nonce session authentication: HELLO_REQ(24)/HELLO(1), POWER_SAMPLE_REQ(20)/POWER_SAMPLE(21), WHEEL_SAMPLE_REQ(22)/WHEEL_SAMPLE(23), and BOOT_ENTER_REQ(249)/BOOT_ENTER_ACK(250) accept any envelope boot_nonce (e.g. all-zero) and match nonzero 128-bit request_nonce.",
     "Only status=0 qualifies finite values; non-OK statuses carry NaN and never masquerade as zero volts or zero speed."
   ],
   "source_ids": {
