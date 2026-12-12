@@ -5,7 +5,7 @@ use wheel_contract::wheel::{PulseEvent, WheelSide, WheelStatus};
 use wheel_proto::WheelSample;
 
 pub const WINDOW_CAPACITY: usize = 64;
-pub const WINDOW_SPAN_US: u32 = 100_000;
+pub const WINDOW_SPAN_US: u32 = 150_000;
 pub const STALL_TIMEOUT_US: u64 = 1_000_000;
 /// pi * 0.650 m / 160 pulses = 0.012_762_720_15 m/pulse = 12_762_720 nm/pulse.
 pub const NM_PER_PULSE: u64 = 12_762_720;
@@ -431,5 +431,70 @@ mod tests {
         assert_eq!(s3.status, WheelStatus::Overcapture as u32);
         assert_eq!(s3.source_epoch, 2);
         assert!(s3.left_mps.is_nan() && s3.right_mps.is_nan());
+    }
+
+    #[test]
+    fn speed_range_1kmh_to_100kmh_dual_capped_window() {
+        // 1 km/h (0.27778 m/s) -> period ~45_946 us; 150 ms window captures 3 intervals (4 pulses)
+        let mut w_low = Wheel::new();
+        for i in 0..6u64 {
+            let t = 100_000 + i * 45_946;
+            w_low.feed_pulse(
+                WheelSide::Left,
+                PulseEvent {
+                    rising_tick_us: t,
+                    high_width_us: 90,
+                },
+            );
+            w_low.feed_pulse(
+                WheelSide::Right,
+                PulseEvent {
+                    rising_tick_us: t,
+                    high_width_us: 180,
+                },
+            );
+        }
+        let now_low = 100_000 + 5 * 45_946 + 1_000;
+        let _ = w_low.request([0x51; 16], 1, now_low);
+        let s_low = w_low.response(now_low).unwrap();
+        w_low.response_queued(now_low, true);
+        assert!(s_low.left_valid && s_low.right_valid && !s_low.direction_mismatch);
+        assert_eq!(s_low.window_span_us, 150_000);
+        assert_eq!(s_low.left_window_pulses, 3);
+        assert_eq!(s_low.right_window_pulses, 3);
+        assert!((s_low.left_mps - (1.0 / 3.6)).abs() < 0.005);
+        assert!((s_low.right_mps - (1.0 / 3.6)).abs() < 0.005);
+
+        // 100 km/h (27.7778 m/s) -> period ~459 us; capped at 63 intervals (~28.9 ms) for low lag
+        let mut w_high = Wheel::new();
+        for i in 0..80u64 {
+            let t = 1_000_000 + i * 459;
+            w_high.feed_pulse(
+                WheelSide::Left,
+                PulseEvent {
+                    rising_tick_us: t,
+                    high_width_us: 90,
+                },
+            );
+            w_high.feed_pulse(
+                WheelSide::Right,
+                PulseEvent {
+                    rising_tick_us: t,
+                    high_width_us: 180,
+                },
+            );
+        }
+        let now_high = 1_000_000 + 79 * 459 + 100;
+        let _ = w_high.request([0x52; 16], 1, now_high);
+        let s_high = w_high.response(now_high).unwrap();
+        assert!(s_high.left_valid && s_high.right_valid && !s_high.direction_mismatch);
+        assert_eq!(s_high.left_window_pulses, (WINDOW_CAPACITY - 1) as u32);
+        assert_eq!(s_high.right_window_pulses, (WINDOW_CAPACITY - 1) as u32);
+        assert_eq!(
+            s_high.window_end_tick_us - s_high.window_start_tick_us,
+            63 * 459
+        );
+        assert!((s_high.left_mps - (100.0 / 3.6)).abs() < 0.06);
+        assert!((s_high.right_mps - (100.0 / 3.6)).abs() < 0.06);
     }
 }
