@@ -69,9 +69,21 @@ python3 tools/wheel_boot_cli.py flash --slot A --image build/releases/<tag>/whee
 # 单次同时查询轮速与 12V 输入电压（输出 JSON）
 python3 tools/wheel_query_cli.py --mode both --count 1
 
+# 查询板侧固件版本号（解析 HELLO.build）
+python3 tools/wheel_query_cli.py --mode version
+
 # 以 20 Hz 连续轮询轮速
 python3 tools/wheel_query_cli.py --mode wheel --count 0 --hz 20
 ```
+
+## 版本号与 CI 触发规范
+
+固件版本号在 `rust/Cargo.toml` 的 `[workspace.package].version` 中定义，采用标准三段式语义版本号 `MAJOR.MINOR.PATCH`（从 `2.1.0` 起演进，CI 自动发布标签格式为 `<版本>-<短提交哈希>`，并嵌入板端 `HELLO.build` 供上位机实时查询）：
+
+- **小版本号（PATCH，`x.y.Z`）**：板端固件有变化（功能新增、兼容改进、缺陷修复）且主机端无需协同改动时递增。
+- **中版本号（MINOR，`x.Y.0`）**：主机端需要一起变更（协议结构、字段语义或枚举契约调整）时递增，并将小版本号归零。
+- **大版本号（MAJOR，`X.0.0`）**：仅限人工明确指定推进，禁止自动递增。
+- **CI 构建触发边界**：`.github/workflows/build-firmware.yml` 仅监听 `rust/**` 与 `protocol/**` 路径；仅修改文档、宿主机脚本（`tools/**`）或 `udev/**` 规则不会触发固件构建与发版。
 
 ## 本地开发与校验（开发机 / CI）
 

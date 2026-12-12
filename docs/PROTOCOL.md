@@ -29,7 +29,7 @@ Every `APP_A` packet is COBS-encoded and terminated by a single `0x00` delimiter
 
 | Kind ID | Message | Direction | Summary |
 | --- | --- | --- | --- |
-| `1` | `HELLO` | `MCU -> Host` (`1 Hz` while CDC DTR active) | Reports `boot_valid`, `boot_id` (in envelope), `device_uid` (`12 B`), `build`, `tick_hz = 1_000_000`, `capabilities = 0x0F` |
+| `1` | `HELLO` | `MCU -> Host` (`1 Hz` while CDC DTR active) | Reports `boot_valid`, `boot_id` (in envelope), `device_uid` (`12 B`), `build` (`wheel-collector-<MAJOR.MINOR.PATCH>[-<short-sha>]` board firmware version query), `tick_hz = 1_000_000`, `capabilities = 0x0F` |
 | `20` | `POWER_SAMPLE_REQ` | `Host -> MCU` | Nonzero 16-byte `request_nonce`; header `boot_id` must match active `HELLO` `boot_id` |
 | `21` | `POWER_SAMPLE` | `MCU -> Host` | Echoes `echo_nonce`, `status` (`Wire_power_status`), `sample_tick_us`, calibrated `input_voltage_v` (`11:1` divider on `PB0 / ADC1_IN8` calibrated against `VREFINT / ADC1_IN17`), `raw_pc1`, `raw_ref`, `vdda_mv`, `resolution_bits = 12` |
 | `22` | `WHEEL_SAMPLE_REQ` | `Host -> MCU` | Nonzero 16-byte `request_nonce`; header `boot_id` must match active `HELLO` `boot_id` |

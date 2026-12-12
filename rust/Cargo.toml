@@ -3,7 +3,7 @@ resolver = "2"
 members = ["proto", "contract", "collector", "platform", "boot", "app_a"]
 
 [workspace.package]
-version = "1.0.0"
+version = "2.1.0"
 edition = "2024"
 rust-version = "1.94"
 

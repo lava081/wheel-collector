@@ -15,9 +15,11 @@ use wheel_proto::{
     envelope::{self, Stream},
 };
 
+pub const FIRMWARE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 const BUILD: &[u8] = match option_env!("WHEEL_BUILD") {
     Some(build) => build.as_bytes(),
-    None => b"wheel-collector-app-a-v1",
+    None => concat!("wheel-collector-", env!("CARGO_PKG_VERSION")).as_bytes(),
 };
 
 const _: () = {
@@ -370,6 +372,12 @@ mod tests {
         let hello = pb::Hello::decode(&hbuf[..hn]).unwrap();
         assert!(hello.boot_valid);
         assert_eq!(hello.capabilities, CAPABILITIES);
+        assert!(
+            hello
+                .build
+                .as_slice()
+                .starts_with(concat!("wheel-collector-", env!("CARGO_PKG_VERSION")).as_bytes())
+        );
 
         for i in 0..11 {
             let t = 10_000 + i * 10_000;

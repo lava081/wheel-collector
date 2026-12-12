@@ -5,11 +5,8 @@ on:
     branches:
       - main
     paths:
-      - '.github/workflows/build-firmware.yml'
       - 'rust/**'
       - 'protocol/**'
-      - 'tools/**'
-      - 'udev/**'
   workflow_dispatch:
 
 permissions:
@@ -254,6 +251,9 @@ jobs:
           \`\`\`
           EOF
           )
+          for OLD_TAG in $(gh release list --limit 50 --json tagName -q '.[] | select(.tagName | startswith("1.0.0-")) | .tagName'); do
+            gh release delete "${OLD_TAG}" --cleanup-tag --yes || true
+          done
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${ASSETS[@]}" --clobber
             gh release edit "${TAG}" --draft=false --latest --notes "${NOTES}"

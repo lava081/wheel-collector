@@ -18,7 +18,8 @@
 2. **Protocol Source of Truth**:
    - Edit `protocol/v3/h743.proto` and `protocol/v3/schema.json` together, regenerate `rust/proto/src/generated.rs` via `python3 rust/proto/tools/generate.py`, and verify with `python3 rust/proto/tools/generate.py --check`.
 3. **CI/CD & Toolchain-Free Host Policy**:
-   - Production `wheel-boot.elf` and `wheel-app-a.elf` are built, static-audited (`rust/platform/audit_elf.py`), Unicorn Reset-emulated (`rust/platform/startup_audit.py`), and published to GitHub Releases (`<version>-<short-sha>`) by `.github/workflows/build-firmware.yml`.
+   - Production `wheel-boot.elf` and `wheel-app-a.elf` are built, static-audited (`rust/platform/audit_elf.py`), Unicorn Reset-emulated (`rust/platform/startup_audit.py`), and published to GitHub Releases (`<version>-<short-sha>`) by `.github/workflows/build-firmware.yml`, triggered strictly on `rust/**` and `protocol/**` changes (host-only `tools/**`, `udev/**`, and doc edits never trigger firmware builds).
+   - Semantic versioning (`rust/Cargo.toml` `[workspace.package].version`, starting at `2.1.0`, exposed via `HELLO.build`): increment `PATCH` (`x.y.Z`) on compatible firmware changes, increment `MINOR` (`x.Y.0`) when coordinated host changes are required, and increment `MAJOR` (`X.0.0`) only on explicit human instruction.
    - Do not install Rust or `arm-none-eabi-*` toolchains on vehicle runtime hosts; fetch Release ELFs via `tools/wheel_release_fetch.py`, flash blank boards once via `tools/wheel_flash_factory.py` + official prebuilt `probe-rs`, and update `APP_A` over Type-C USB CDC via `tools/wheel_boot_cli.py` (all pure Python 3 stdlib).
 4. **Git & Instruction Sync**:
    - Work directly on `main`. Keep `AGENT.md` and `AGENT.zh-CN.md` synchronized in the same commit.

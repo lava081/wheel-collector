@@ -70,12 +70,23 @@ def decode_pb_fields(payload: bytes) -> dict[int, tuple[int, Any]]:
     return fields
 
 
+def parse_build_version(build: str) -> tuple[str | None, str | None]:
+    parts = build.removeprefix("wheel-collector-").split("-", 1)
+    if parts and parts[0].count(".") == 2 and all(seg.isdigit() for seg in parts[0].split(".")):
+        return parts[0], (parts[1] if len(parts) > 1 and parts[1] else None)
+    return None, None
+
+
 def decode_hello(payload: bytes) -> dict[str, Any]:
     f = decode_pb_fields(payload)
+    build = bytes(f[3][1]).decode("ascii", errors="replace")
+    fw_ver, git_sha = parse_build_version(build)
     return {
         "boot_valid": bool(f[1][1]),
         "device_uid_hex": bytes(f[2][1]).hex(),
-        "build": bytes(f[3][1]).decode("ascii", errors="replace"),
+        "build": build,
+        "firmware_version": fw_ver,
+        "git_sha": git_sha,
         "uart_baud": int(f[4][1]),
         "tick_hz": int(f[5][1]),
         "capabilities": int(f[6][1]),
@@ -156,6 +167,8 @@ def run_self_test() -> int:
     kind, bid, seq, _, pl = parsed
     assert kind == KIND_WHEEL_SAMPLE_REQ and bid == boot_id and seq == 7
     assert decode_pb_fields(pl)[1][1] == nonce
+    assert parse_build_version("wheel-collector-2.1.0-abc1234") == ("2.1.0", "abc1234")
+    assert parse_build_version("wheel-collector-2.1.0") == ("2.1.0", None)
     print("[wheel_query_cli:self-test] OK")
     return 0
 
@@ -163,7 +176,7 @@ def run_self_test() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", default=DEFAULT_PORT)
-    parser.add_argument("--mode", choices=("both", "wheel", "power", "hello"), default="both")
+    parser.add_argument("--mode", choices=("both", "wheel", "power", "hello", "version"), default="both")
     parser.add_argument("--count", type=int, default=1, help="Number of query cycles (0 = infinite)")
     parser.add_argument("--hz", type=float, default=10.0, help="Polling frequency when count != 1")
     parser.add_argument("--self-test", action="store_true", help="Run offline codec self-test")
@@ -198,6 +211,20 @@ def main() -> int:
 
         if args.mode == "hello":
             print(json.dumps({"hello": hello_info}, ensure_ascii=False))
+            return 0
+
+        if args.mode == "version":
+            print(
+                json.dumps(
+                    {
+                        "firmware_version": hello_info["firmware_version"],
+                        "git_sha": hello_info["git_sha"],
+                        "build": hello_info["build"],
+                        "device_uid_hex": hello_info["device_uid_hex"],
+                    },
+                    ensure_ascii=False,
+                )
+            )
             return 0
 
         cycles = 0
