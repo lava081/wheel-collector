@@ -210,7 +210,7 @@ jobs:
           path: build/release-assets
           merge-multiple: true
 
-      - name: Audit ELF layout, Unicorn Reset emulation, and CLI preflight
+      - name: Audit ELF layout, Unicorn Reset emulation, and build factory HEX
         run: |
           set -euo pipefail
           ~/.cache/wheel-pyaudit-venv/bin/python rust/platform/audit_elf.py \
@@ -223,10 +223,13 @@ jobs:
             --image boot \
             --image app-a
 
-          python3 tools/wheel_flash_factory.py --boot build/release-assets/wheel-boot.elf
+          python3 tools/wheel_flash_factory.py \
+            --boot build/release-assets/wheel-boot.elf \
+            --app-a build/release-assets/wheel-app-a.elf \
+            --hex-out build/release-assets/wheel-factory.hex
           python3 tools/wheel_boot_cli.py plan --slot A --image build/release-assets/wheel-app-a.elf
 
-      - name: Publish ELF files directly to GitHub Release
+      - name: Publish firmware files directly to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -236,14 +239,16 @@ jobs:
           ASSETS=(
             build/release-assets/wheel-boot.elf
             build/release-assets/wheel-app-a.elf
+            build/release-assets/wheel-factory.hex
           )
-          SHA_LINES=$(cd build/release-assets && sha256sum wheel-boot.elf wheel-app-a.elf)
+          SHA_LINES=$(cd build/release-assets && sha256sum wheel-boot.elf wheel-app-a.elf wheel-factory.hex)
           NOTES=$(cat <<EOF
           Automated CI build for commit \`${GITHUB_SHA}\` (firmware version \`${VERSION}\`).
 
-          ### Firmware ELF Images (LCKFB DiKuoXing STM32F103C8T6)
-          - \`wheel-boot.elf\`: Type-C USB CDC-ACM Bootloader (\`0x08000000\`, 24 KiB partition; flash once via \`tools/wheel_flash_factory.py --boot wheel-boot.elf --flash\`).
-          - \`wheel-app-a.elf\`: Dual-channel wheel speed & 12V supply collector \`APP_A\` (\`0x08006000\`, 39 KiB partition; dedicated 1 KiB \`ENV\` partition at \`0x0800FC00\` stores the 32 B commit manifest without generating firmware; update over Type-C USB CDC via \`tools/wheel_boot_cli.py flash --slot A --image wheel-app-a.elf\`).
+          ### Firmware Images (LCKFB DiKuoXing STM32F103C8T6)
+          - \`wheel-factory.hex\`: Blank-board one-shot Intel HEX image combining \`Boot\` (\`0x08000000\`), \`APP_A\` (\`0x08006000\`), and the matching 32 B \`ENV\` commit manifest (\`0x0800FC00\`); flash via STM32CubeProgrammer / J-Flash / OpenOCD / \`tools/wheel_flash_factory.py --factory-hex wheel-factory.hex --flash\`.
+          - \`wheel-app-a.elf\`: Dual-channel wheel speed & 12V supply collector \`APP_A\` (\`0x08006000\`, 39 KiB partition; update over Type-C USB CDC via \`tools/wheel_boot_cli.py flash --slot A --image wheel-app-a.elf\`).
+          - \`wheel-boot.elf\`: Type-C USB CDC-ACM Bootloader (\`0x08000000\`, 24 KiB partition; standalone Bootloader update via \`tools/wheel_flash_factory.py --boot wheel-boot.elf --flash\`).
 
           ### SHA-256
           \`\`\`text
@@ -251,9 +256,6 @@ jobs:
           \`\`\`
           EOF
           )
-          for OLD_TAG in $(gh release list --limit 50 --json tagName -q '.[] | select(.tagName | startswith("1.0.0-")) | .tagName'); do
-            gh release delete "${OLD_TAG}" --cleanup-tag --yes || true
-          done
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${ASSETS[@]}" --clobber
             gh release edit "${TAG}" --draft=false --latest --notes "${NOTES}"

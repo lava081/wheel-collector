@@ -18,7 +18,7 @@
 2. **协议单一真源**：
    - 修改协议时同步更新 `protocol/v3/h743.proto` 与 `protocol/v3/schema.json`，执行 `python3 rust/proto/tools/generate.py` 重新生成 `rust/proto/src/generated.rs` 并通过 `--check` 校验。
 3. **CI/CD 与车端零工具链策略**：
-   - 生产固件 `wheel-boot.elf` 与 `wheel-app-a.elf` 统一由 `.github/workflows/build-firmware.yml` 并行编译、ELF 静态边界审计（`rust/platform/audit_elf.py`）、Unicorn Cortex-M3 复位启动仿真（`rust/platform/startup_audit.py`）并发布至 GitHub Releases（`<version>-<short-sha>`）；仅 `rust/**` 与 `protocol/**` 变动触发构建，修改文档、`tools/**` 或 `udev/**` 不触发固件构建。
+   - 生产固件 `wheel-boot.elf`、`wheel-app-a.elf` 与整片出厂 Intel HEX `wheel-factory.hex`（内含 `Boot` + `APP_A` + 匹配的 `32 B` `ENV` 提交清单）统一由 `.github/workflows/build-firmware.yml` 并行编译、ELF 静态边界审计（`rust/platform/audit_elf.py`）、Unicorn Cortex-M3 复位启动仿真（`rust/platform/startup_audit.py`）并发布至 GitHub Releases（`<version>-<short-sha>`）；仅 `rust/**` 与 `protocol/**` 变动触发构建，修改文档、`tools/**` 或 `udev/**` 不触发固件构建。
    - 语义版本号规则（真源 `rust/Cargo.toml` `[workspace.package].version`，从 `2.1.0` 起推进，经 `HELLO.build` 提供板侧版本号查询）：固件有变化且主机端兼容时推进小版本（`PATCH`），主机端需同步变更时推进中版本（`MINOR`），大版本（`MAJOR`）仅限人工明确指定推进。
    - 车端宿主机不安装 Rust 或 `arm-none-eabi-*` 编译工具链；使用纯 Python 3 标准库脚本 `tools/wheel_release_fetch.py` 拉取 Release 固件，空片首刷使用 `tools/wheel_flash_factory.py` 调用官方预编译 `probe-rs`，日常升级直接通过 Type-C `/dev/wheel_collector` 运行 `tools/wheel_boot_cli.py`。
 4. **分支与文档同步**：

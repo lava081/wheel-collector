@@ -8,7 +8,7 @@
 - **硬件级 `1 μs` 脉宽方向解码 + 滑动窗口 M/T 测速**：外置双路开集比较器 `LMV393` 构成带迟滞的施密特整形前端，接入 STM32F103 `TIM2_CH1 (PA0)` 与 `TIM3_CH1 (PA6)` 硬件 PWM 双沿输入捕获，精准识别正反转脉宽（短脉冲 `50..=130 μs`、长脉冲 `140..=230 μs`，连续 3 脉冲锁存方向）并在 `150 ms` / `64` 脉冲双封顶滑动窗内（覆盖 `1 ~ 100 km/h`）以纯 64 位定点/单精度完成无 FPU 低延迟测速。
 - **量产级单条 `udev` 统一枚举**：`Boot` 与 `APP_A` 固化完全相同的 USB 描述符（`0483:5740`，`product="wheel-collector"`，固定 `serial="wheel-collector-v1"`），真 96-bit 芯片 UID 仅通过 Protobuf `HELLO.device_uid` 上报；单条 `udev/99-wheel-collector.rules` 即可将任意批次核心板在任意 USB 口统一固定为 `/dev/wheel_collector`。
 - **`Boot / APP_A / ENV` 独立块分区与零工具链在线升级**：`Boot`（`24 KiB`）、`APP_A`（`39 KiB`）与独立 `ENV` 元数据块（`1 KiB`，不生成固件，存放 `32 B` 提交清单）严格按 Flash 页隔离；`APP_A` 支持 `BOOT_ENTER_REQ (249)` 免按键热切回 `Boot` 并通过纯 Python 3 标准库脚本直接解析 `.elf` 在线刷写。
-- **自动化 GitHub Actions 编译、审计与发版**：每次推送 `main` 并行完成协议一致性检查、宿主机单元测试、双目标 `clippy -D warnings`、ELF 段/中断向量静态边界审计、Unicorn Cortex-M3 `Reset -> main` 启动仿真，并自动发布 `wheel-boot.elf` 与 `wheel-app-a.elf` 到 GitHub Releases。
+- **自动化 GitHub Actions 编译、审计与发版**：每次推送 `main` 并行完成协议一致性检查、宿主机单元测试、双目标 `clippy -D warnings`、ELF 段/中断向量静态边界审计、Unicorn Cortex-M3 `Reset -> main` 启动仿真，并自动发布 `wheel-boot.elf`、`wheel-app-a.elf` 与整片出厂固件 `wheel-factory.hex` 到 GitHub Releases。
 
 ## 硬件引脚与前端电路
 
@@ -45,15 +45,19 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 python3 tools/wheel_release_fetch.py
 ```
 
-脚本使用纯 Python 3 标准库下载最新 Release 的 `wheel-boot.elf` 与 `wheel-app-a.elf` 至 `build/releases/<tag>/` 并校验 SHA-256。
+脚本使用纯 Python 3 标准库下载最新 Release 的 `wheel-boot.elf`、`wheel-app-a.elf` 与 `wheel-factory.hex` 至 `build/releases/<tag>/` 并校验 SHA-256。
 
-### 3. 空片首次烧录 Bootloader（仅出厂执行一次，ST-Link SWD）
+### 3. 裸片首次整片烧录（推荐一把刷完，ST-Link / J-Link / DAPLink SWD）
 
 ```bash
+# 推荐：直接一次性刷入 Boot + APP_A + 匹配的 ENV 提交清单（也可用 STM32CubeProgrammer / J-Flash 直接烧录 wheel-factory.hex）
+python3 tools/wheel_flash_factory.py --factory-hex build/releases/<tag>/wheel-factory.hex --flash
+
+# 仅单独烧录 Bootloader（仅擦写 Boot 分区）
 python3 tools/wheel_flash_factory.py --boot build/releases/<tag>/wheel-boot.elf --flash
 ```
 
-仅擦写 `Boot` 分区扇区（严禁 `--chip-erase`），烧录完成后核心板通过 Type-C 直接枚举 `/dev/wheel_collector`。
+烧录完成后核心板通过 Type-C 直接枚举 `/dev/wheel_collector` 并自动启动 `APP_A`。
 
 ### 4. 通过 Type-C 在线刷写或升级 `APP_A`
 
