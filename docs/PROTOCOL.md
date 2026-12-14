@@ -27,7 +27,7 @@ COBS( [4 B Header <BBH>] + [N B Protobuf payload] + [4 B CRC-32C LE] ) + 0x00
   - `seq` (`u16`): wrapping transaction ID echoed verbatim by the MCU reply (also used for 8-slot `BOOT_ENTER_REQ` deduplication)
 - **CRC-32C (Castagnoli, reflected `0x82F63B78`, init/xor `0xFFFFFFFF`, `4 B` LE)**: covers `[4 B Header + N B Protobuf payload]`.
 - **Single-Packet Guarantee**: every request (`10 B`) and every response (`12 B .. 59 B` worst case) fits inside a single `64 B` USB Full-Speed Bulk packet.
-- **Zero Periodic Broadcast & Zero Session Auth**: the board stays silent until queried; no `boot_nonce` or `request_nonce` handshake is required.
+- **100 Hz Wheel Push + On-Demand Auxiliary Queries**: while USB CDC DTR is connected, `APP_A` pushes `WHEEL_SAMPLE` at `100 Hz` (`10 ms`, aligned with CAN `0x151` rear motor feedback) using a `35 ms / 64-pulse` adaptive sliding window (`1`-interval low-speed fallback) with per-side overcapture isolation; `HELLO_REQ`, `POWER_SAMPLE_REQ`, `WHEEL_SAMPLE_REQ`, and `BOOT_ENTER_REQ` remain strictly on-demand without `boot_nonce` auth.
 
 ### Message Kinds
 
@@ -42,7 +42,7 @@ COBS( [4 B Header <BBH>] + [N B Protobuf payload] + [4 B CRC-32C LE] ) + 0x00
 | `249` | `BOOT_ENTER_REQ` | `Host -> MCU` | Empty (`0 B`) | `10 B` / `10 B` |
 | `250` | `BOOT_ENTER_ACK` | `MCU -> Host` | `1: status (u8 = 0 ACCEPTED)` | `12 B` / `12 B` |
 
-- **`HELLO.capabilities` (`0x1F`)**: `bit0=host_rx`, `bit1=collector_only`, `bit2=on_demand_power`, `bit3=on_demand_wheel`, `bit4=on_demand_hello`.
+- **`HELLO.capabilities` (`0x1F`)**: `bit0=host_rx`, `bit1=collector_only`, `bit2=on_demand_power`, `bit3=periodic_wheel_100hz`, `bit4=on_demand_hello`.
 - **`WHEEL_SAMPLE.flags` (`0..7`)**: `bit0 (1) = left_valid`, `bit1 (2) = right_valid`, `bit2 (4) = direction_mismatch`.
 - **NaN Discipline**: only `status == 0 (OK)` qualifies finite `input_voltage_v` / `left_mps` / `right_mps`; non-OK status carries IEEE-754 `NaN` and never masquerades as `0.0`.
 

@@ -56,7 +56,7 @@
       "wire_max_bytes": 34,
       "notes": [
         "On-demand firmware version and capability reply to HELLO_REQ (kind 24); fits in a single 64 B USB FS Bulk packet.",
-        "version carries CARGO_PKG_VERSION (e.g. '2.3.0'); capabilities bit0=host_rx, bit1=collector_only, bit2=on_demand_power, bit3=on_demand_wheel, bit4=on_demand_hello."
+        "version carries CARGO_PKG_VERSION (e.g. '2.4.0'); capabilities bit0=host_rx, bit1=collector_only, bit2=on_demand_power, bit3=periodic_wheel_100hz, bit4=on_demand_hello."
       ]
     },
     {
@@ -147,7 +147,7 @@
     {
       "id": 23,
       "name": "WHEEL_SAMPLE",
-      "rate_hz": 0,
+      "rate_hz": 100,
       "enabled": true,
       "direction": "mcu_to_host",
       "fields": [
@@ -209,7 +209,7 @@
       "raw_bytes": 57,
       "wire_max_bytes": 59,
       "notes": [
-        "Compact active query snapshot of 150 ms / 64-pulse sliding-window wheel speed (1 ~ 100 km/h); guaranteed <= 59 B wire (single 64 B USB FS Bulk packet).",
+        "Low-latency 35 ms / 64-pulse adaptive sliding-window wheel speed (1-interval low-speed fallback, 1 ~ 100 km/h); pushed at 100 Hz when USB CDC host is connected and also returned on-demand for WHEEL_SAMPLE_REQ; guaranteed <= 59 B wire (single 64 B USB FS Bulk packet).",
         "flags bitmap: bit0(1)=left_valid, bit1(2)=right_valid, bit2(4)=direction_mismatch."
       ]
     },
@@ -271,7 +271,7 @@
     "Wire version 2. Uniform 4B header (<BBH): version8(=2), kind8, seq16 (wrapping u16 transaction id); little endian.",
     "COBS plus delimiter 0; CRC32C Castagnoli reflected 0x82F63B78 init/xor FFFFFFFF covers complete 4B header and protobuf payload.",
     "Every protobuf scalar is proto2 required, including zero/false. Every request and response frame fits within a single 64B USB FS Bulk packet.",
-    "Zero periodic broadcast and zero boot_nonce authentication; every response echoes the request's u16 seq.",
+    "100 Hz periodic WHEEL_SAMPLE push when USB CDC DTR host is connected; HELLO, POWER_SAMPLE, and BOOT_ENTER remain strictly on-demand without boot_nonce authentication.",
     "Only status=0 qualifies finite values; non-OK statuses carry NaN and never masquerade as zero volts or zero speed."
   ],
   "payload_encoding": "google_protobuf_proto2_required"

@@ -138,6 +138,10 @@ impl TxQueue {
         }
     }
 
+    pub fn has_spare_for_stream(&self) -> bool {
+        self.used + 1 < TX_SLOTS
+    }
+
     pub fn enqueue(&mut self, frame: TxFrame) -> Result<(), Error> {
         if self.used >= TX_SLOTS {
             self.stats.full = self.stats.full.wrapping_add(1);

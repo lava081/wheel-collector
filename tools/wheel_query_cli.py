@@ -144,9 +144,9 @@ def run_self_test() -> int:
         assert len(frame) == 10 and frame.endswith(b"\x00") and b"\x00" not in frame[:-1]
         parsed = decode_frame(frame[:-1])
         assert parsed == (req_kind, seq, b"")
-    hello_pb = b"\x0a\x052.3.0\x10\x1f"
+    hello_pb = b"\x0a\x052.4.0\x10\x1f"
     hello = decode_hello(hello_pb)
-    assert hello == {"version": "2.3.0", "capabilities": 0x1F}
+    assert hello == {"version": "2.4.0", "capabilities": 0x1F}
     print("[wheel_query_cli:self-test] OK")
     return 0
 
@@ -154,7 +154,11 @@ def run_self_test() -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", default=DEFAULT_PORT)
-    parser.add_argument("--mode", choices=("both", "wheel", "power", "hello", "version"), default="both")
+    parser.add_argument(
+        "--mode",
+        choices=("stream", "both", "wheel", "power", "hello", "version"),
+        default="both",
+    )
     parser.add_argument("--count", type=int, default=1, help="Number of query cycles (0 = infinite)")
     parser.add_argument("--hz", type=float, default=10.0, help="Polling frequency when count != 1")
     parser.add_argument("--self-test", action="store_true", help="Run offline codec self-test")
@@ -167,6 +171,29 @@ def main() -> int:
     seq = 1
 
     with RawCdcPort(args.port) as port:
+        if args.mode == "stream":
+            received = 0
+            while args.count == 0 or received < args.count:
+                rx_buf.extend(port.read_some(0.2))
+                while 0 in rx_buf:
+                    idx = rx_buf.index(0)
+                    enc = bytes(rx_buf[:idx])
+                    del rx_buf[: idx + 1]
+                    parsed = decode_frame(enc) if enc else None
+                    if not parsed or parsed[0] != KIND_WHEEL_SAMPLE:
+                        continue
+                    print(
+                        json.dumps(
+                            {"seq": parsed[1], "wheel": decode_wheel_sample(parsed[2])},
+                            ensure_ascii=False,
+                        )
+                    )
+                    sys.stdout.flush()
+                    received += 1
+                    if args.count != 0 and received >= args.count:
+                        break
+            return 0
+
         if args.mode in ("hello", "version"):
             req_seq = seq
             port.write_all(encode_req(KIND_HELLO_REQ, req_seq), timeout=0.5)

@@ -33,8 +33,11 @@ fn main() -> ! {
             }
         }
 
-        if board.take_wheel_discontinuity() {
-            collector.discontinuity(Input::Wheel, board.now_us());
+        if board.take_left_discontinuity() {
+            collector.discontinuity(Input::Wheel(WheelSide::Left), board.now_us());
+        }
+        if board.take_right_discontinuity() {
+            collector.discontinuity(Input::Wheel(WheelSide::Right), board.now_us());
         }
         for _ in 0..32 {
             let mut any = false;

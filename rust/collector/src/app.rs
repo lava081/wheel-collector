@@ -33,13 +33,13 @@ const _: () = {
     }
 };
 
-/// bit0=host_rx, bit1=collector_only, bit2=on_demand_power(kind 20), bit3=on_demand_wheel(kind 22), bit4=on_demand_hello(kind 24).
+/// bit0=host_rx, bit1=collector_only, bit2=on_demand_power(kind 20), bit3=periodic_wheel_100hz(kind 23, on-demand kind 22 compatible), bit4=on_demand_hello(kind 24).
 pub const CAPABILITIES: u32 = 0x1F;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Input {
     Host,
-    Wheel,
+    Wheel(WheelSide),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -117,11 +117,12 @@ impl Collector {
         match input {
             Input::Host => {
                 self.host_rx.discontinuity();
+                self.wheel.reset_stream();
                 if let Some(Completion::Boot(ack)) = self.tx.clear() {
                     self.boot.completed(ack, (now_us / 1000) as u32, false);
                 }
             }
-            Input::Wheel => self.wheel.discontinuity(),
+            Input::Wheel(side) => self.wheel.discontinuity(side),
         }
     }
 
@@ -223,6 +224,13 @@ impl Collector {
                 Err(runtime::Error::Full) => {}
             }
         }
+        if !host_connected {
+            self.wheel.reset_stream();
+        } else if self.tx.has_spare_for_stream()
+            && let Some((seq, sample)) = self.wheel.periodic_sample(now_us, true)
+        {
+            let _ = self.queue_wheel(seq, &sample);
+        }
     }
 
     pub fn service_tx(&mut self, now_us: u64, step: impl FnMut(&mut ActiveTx) -> Option<bool>) {
@@ -317,12 +325,19 @@ mod tests {
     #[test]
     fn compact_wire_v2_single_packet_roundtrip_and_seq_wrap() {
         let mut c = Collector::new(1_000);
-        // Zero unsolicited broadcast
-        c.poll(1_000, true);
-        c.poll(5_000_000, true);
+        // Zero unsolicited traffic while host is disconnected
+        c.poll(1_000, false);
+        c.poll(5_000_000, false);
         assert!(drain_one_frame(&mut c, 5_000_000).is_none());
 
-        // HELLO_REQ at seq=65535 -> HELLO <= 64 B
+        // Connecting starts 100 Hz periodic WHEEL_SAMPLE push
+        c.poll(5_000_000, true);
+        let (shdr, _sbuf, _sn, swire) = drain_one_frame(&mut c, 5_000_000).unwrap();
+        assert_eq!(shdr.kind, pb::WheelSample::KIND);
+        assert_eq!(shdr.seq, 0);
+        assert!(swire <= 64);
+
+        // HELLO_REQ at seq=65535 -> HELLO <= 64 B (within 10 ms stream period -> only HELLO)
         assert_eq!(send_req(&mut c, 65535, &pb::HelloReq {}, 5_001_000), 10);
         c.poll(5_001_000, true);
         let (hhdr, hbuf, hn, hwire) = drain_one_frame(&mut c, 5_001_000).unwrap();
@@ -365,21 +380,23 @@ mod tests {
         assert_eq!(ws.flags, FLAG_LEFT_VALID | FLAG_RIGHT_VALID);
         assert!((ws.left_mps - 1.276272).abs() < 1e-4);
         assert!((ws.right_mps - 1.276272).abs() < 1e-4);
+        // Drain periodic wheel frame also queued at 5_112_000
+        let _ = drain_one_frame(&mut c, 5_112_000);
 
-        // POWER_SAMPLE_REQ -> POWER_SAMPLE <= 64 B
-        assert_eq!(send_req(&mut c, 1, &pb::PowerSampleReq {}, 5_120_000), 10);
+        // POWER_SAMPLE_REQ -> POWER_SAMPLE <= 64 B (within 10 ms of 5_112_000 -> no periodic frame)
+        assert_eq!(send_req(&mut c, 1, &pb::PowerSampleReq {}, 5_115_000), 10);
         assert!(c.take_power_request());
         c.power_completed(
             PowerRaw {
                 status: PowerStatus::Ok,
-                sample_tick_us: 5_120_050,
+                sample_tick_us: 5_115_050,
                 raw_vin: 1354,
                 raw_ref: 1489,
             },
-            5_120_100,
+            5_115_100,
         );
-        c.poll(5_120_100, true);
-        let (phdr, pbuf, pn, pwire) = drain_one_frame(&mut c, 5_120_100).unwrap();
+        c.poll(5_115_100, true);
+        let (phdr, pbuf, pn, pwire) = drain_one_frame(&mut c, 5_115_100).unwrap();
         assert_eq!(phdr.kind, pb::PowerSample::KIND);
         assert_eq!(phdr.seq, 1);
         assert!(pwire <= 64);
@@ -387,10 +404,10 @@ mod tests {
         assert!((ps.input_voltage_v - 12.0).abs() < 0.05);
 
         // BOOT_ENTER_REQ -> BOOT_ENTER_ACK <= 64 B, resets only after physical completion
-        assert_eq!(send_req(&mut c, 2, &pb::BootEnterReq {}, 5_130_000), 10);
-        c.poll(5_130_000, true);
+        assert_eq!(send_req(&mut c, 2, &pb::BootEnterReq {}, 5_118_000), 10);
+        c.poll(5_118_000, true);
         assert!(!c.take_reset());
-        let (bhdr, bbuf, bn, bwire) = drain_one_frame(&mut c, 5_130_100).unwrap();
+        let (bhdr, bbuf, bn, bwire) = drain_one_frame(&mut c, 5_118_100).unwrap();
         assert_eq!(bhdr.kind, pb::BootEnterAck::KIND);
         assert_eq!(bhdr.seq, 2);
         assert!(bwire <= 64);

@@ -107,7 +107,8 @@ pub struct Board {
     pub cdc: UsbCdc,
     power: PowerAdc,
     boot_nonce: Option<[u8; 16]>,
-    seen_overcaptures: u32,
+    seen_left_overcaptures: u32,
+    seen_right_overcaptures: u32,
 }
 
 impl Board {
@@ -129,7 +130,8 @@ impl Board {
             cdc,
             power,
             boot_nonce,
-            seen_overcaptures: 0,
+            seen_left_overcaptures: 0,
+            seen_right_overcaptures: 0,
         })
     }
 
@@ -163,14 +165,18 @@ impl Board {
         RIGHT_ISR.ring.pop()
     }
 
-    pub fn take_wheel_discontinuity(&mut self) -> bool {
-        let total_oc = LEFT_ISR
-            .overcaptures
-            .load(Ordering::Acquire)
-            .wrapping_add(RIGHT_ISR.overcaptures.load(Ordering::Acquire));
-        let oc_changed = total_oc != self.seen_overcaptures;
-        self.seen_overcaptures = total_oc;
-        oc_changed || LEFT_ISR.ring.take_overrun() || RIGHT_ISR.ring.take_overrun()
+    pub fn take_left_discontinuity(&mut self) -> bool {
+        let total = LEFT_ISR.overcaptures.load(Ordering::Acquire);
+        let changed = total != self.seen_left_overcaptures;
+        self.seen_left_overcaptures = total;
+        changed || LEFT_ISR.ring.take_overrun()
+    }
+
+    pub fn take_right_discontinuity(&mut self) -> bool {
+        let total = RIGHT_ISR.overcaptures.load(Ordering::Acquire);
+        let changed = total != self.seen_right_overcaptures;
+        self.seen_right_overcaptures = total;
+        changed || RIGHT_ISR.ring.take_overrun()
     }
 
     pub fn start_power_sample(&mut self, now_us: u64) -> Result<(), PowerStartError> {

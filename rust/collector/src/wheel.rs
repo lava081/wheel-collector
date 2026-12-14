@@ -5,8 +5,9 @@ use wheel_contract::wheel::{PulseEvent, WheelSide, WheelStatus};
 use wheel_proto::WheelSample;
 
 pub const WINDOW_CAPACITY: usize = 64;
-pub const WINDOW_SPAN_US: u32 = 150_000;
-pub const STALL_TIMEOUT_US: u64 = 1_000_000;
+pub const WINDOW_SPAN_US: u32 = 35_000;
+pub const STALL_TIMEOUT_US: u64 = 400_000;
+pub const STREAM_PERIOD_US: u64 = 10_000;
 /// pi * 0.650 m / 160 pulses = 0.012_762_720_15 m/pulse = 12_762_720 nm/pulse.
 pub const NM_PER_PULSE: u64 = 12_762_720;
 
@@ -32,6 +33,7 @@ struct Channel {
     len: usize,
     streak_len: usize,
     direction: Direction,
+    last_locked: Direction,
     candidate: Direction,
     candidate_count: u8,
     pulse_count: u32,
@@ -58,6 +60,7 @@ impl Channel {
             len: 0,
             streak_len: 0,
             direction: Direction::Unknown,
+            last_locked: Direction::Unknown,
             candidate: Direction::Unknown,
             candidate_count: 0,
             pulse_count: 0,
@@ -68,6 +71,7 @@ impl Channel {
         self.len = 0;
         self.streak_len = 0;
         self.direction = Direction::Unknown;
+        self.last_locked = Direction::Unknown;
         self.candidate = Direction::Unknown;
         self.candidate_count = 0;
     }
@@ -104,8 +108,15 @@ impl Channel {
             self.streak_len = 1;
         }
 
-        if self.candidate_count >= 3 {
+        let confirm_needed =
+            if self.last_locked == Direction::Unknown || self.last_locked == requested {
+                2
+            } else {
+                3
+            };
+        if self.candidate_count >= confirm_needed {
             self.direction = requested;
+            self.last_locked = requested;
         } else if self.direction != requested {
             self.direction = Direction::Unknown;
         }
@@ -208,9 +219,12 @@ enum ReplyPhase {
 pub struct Wheel {
     left: Channel,
     right: Channel,
-    pending_status: WheelStatus,
+    left_overcapture: bool,
+    right_overcapture: bool,
     reply_phase: ReplyPhase,
     cached: Option<(u16, WheelSample)>,
+    next_stream_us: u64,
+    stream_seq: u16,
 }
 
 impl Default for Wheel {
@@ -224,26 +238,71 @@ impl Wheel {
         Self {
             left: Channel::new(),
             right: Channel::new(),
-            pending_status: WheelStatus::Ok,
+            left_overcapture: false,
+            right_overcapture: false,
             reply_phase: ReplyPhase::Idle,
             cached: None,
+            next_stream_us: 0,
+            stream_seq: 0,
         }
     }
 
     pub fn feed_pulse(&mut self, side: WheelSide, event: PulseEvent) {
         match side {
-            WheelSide::Left => self.left.push_pulse(event, true),
-            WheelSide::Right => self.right.push_pulse(event, false),
-        }
-        if self.pending_status == WheelStatus::Overcapture {
-            self.pending_status = WheelStatus::Ok;
+            WheelSide::Left => {
+                self.left.push_pulse(event, true);
+                self.left_overcapture = false;
+            }
+            WheelSide::Right => {
+                self.right.push_pulse(event, false);
+                self.right_overcapture = false;
+            }
         }
     }
 
-    pub fn discontinuity(&mut self) {
-        self.left.reset_motion();
-        self.right.reset_motion();
-        self.pending_status = WheelStatus::Overcapture;
+    pub fn discontinuity(&mut self, side: WheelSide) {
+        match side {
+            WheelSide::Left => {
+                self.left.reset_motion();
+                self.left_overcapture = true;
+            }
+            WheelSide::Right => {
+                self.right.reset_motion();
+                self.right_overcapture = true;
+            }
+        }
+    }
+
+    pub fn reset_stream(&mut self) {
+        self.next_stream_us = 0;
+    }
+
+    /// 100 Hz periodic push stream when USB CDC host is connected (aligned with CAN 0x151).
+    pub fn periodic_sample(
+        &mut self,
+        now_us: u64,
+        host_connected: bool,
+    ) -> Option<(u16, WheelSample)> {
+        if !host_connected {
+            self.next_stream_us = 0;
+            return None;
+        }
+        if self.next_stream_us == 0 {
+            self.next_stream_us = now_us;
+        }
+        if now_us < self.next_stream_us {
+            return None;
+        }
+        let next = self.next_stream_us.saturating_add(STREAM_PERIOD_US);
+        self.next_stream_us = if now_us >= next.saturating_add(STREAM_PERIOD_US) {
+            now_us.saturating_add(STREAM_PERIOD_US)
+        } else {
+            next
+        };
+        let sample = self.take_snapshot(now_us);
+        let seq = self.stream_seq;
+        self.stream_seq = self.stream_seq.wrapping_add(1);
+        Some((seq, sample))
     }
 
     /// Host-triggered query matched by wrapping 16-bit header seq.
@@ -255,10 +314,7 @@ impl Wheel {
             return Some((cached_seq, cached));
         }
 
-        let sample = self.snapshot(now_us);
-        if self.pending_status == WheelStatus::Overcapture {
-            self.pending_status = WheelStatus::Ok;
-        }
+        let sample = self.take_snapshot(now_us);
         self.cached = Some((seq, sample));
         self.begin_reply(now_us);
         None
@@ -299,10 +355,13 @@ impl Wheel {
         }
     }
 
-    fn snapshot(&self, now_us: u64) -> WheelSample {
-        if self.pending_status != WheelStatus::Ok {
+    fn take_snapshot(&mut self, now_us: u64) -> WheelSample {
+        let both_overcapture = self.left_overcapture && self.right_overcapture;
+        self.left_overcapture = false;
+        self.right_overcapture = false;
+        if both_overcapture {
             return WheelSample {
-                status: self.pending_status as u32,
+                status: WheelStatus::Overcapture as u32,
                 sample_tick_us: now_us,
                 left_mps: f32::NAN,
                 right_mps: f32::NAN,
@@ -370,23 +429,34 @@ mod tests {
         );
         assert!(s1.left_mps < -0.6 && s1.right_mps > 0.6);
 
-        // Stall after > 1000 ms silence zeroes velocity and clears valid flags
-        let _ = w.request(2, 1_300_000);
-        let (seq2, s2) = w.response(1_300_000).unwrap();
-        w.response_queued(1_300_000, true);
+        // Single-side discontinuity isolates the healthy channel
+        w.discontinuity(WheelSide::Right);
+        let _ = w.request(2, 160_000);
+        let (seq2, s2) = w.response(160_000).unwrap();
+        w.response_queued(160_000, true);
         assert_eq!(seq2, 2);
         assert_eq!(s2.status, WheelStatus::Ok as u32);
-        assert_eq!(s2.flags, 0);
-        assert_eq!(s2.left_mps, 0.0);
-        assert_eq!(s2.right_mps, 0.0);
+        assert_eq!(s2.flags, FLAG_LEFT_VALID);
+        assert!(s2.left_mps < -0.6 && s2.right_mps == 0.0);
 
-        // Discontinuity reports Overcapture once
-        w.discontinuity();
-        let _ = w.request(3, 1_310_000);
-        let (_, s3) = w.response(1_310_000).unwrap();
-        assert_eq!(s3.status, WheelStatus::Overcapture as u32);
+        // Stall after > 400 ms silence zeroes velocity and clears valid flags
+        let _ = w.request(3, 600_000);
+        let (seq3, s3) = w.response(600_000).unwrap();
+        w.response_queued(600_000, true);
+        assert_eq!(seq3, 3);
+        assert_eq!(s3.status, WheelStatus::Ok as u32);
         assert_eq!(s3.flags, 0);
-        assert!(s3.left_mps.is_nan() && s3.right_mps.is_nan());
+        assert_eq!(s3.left_mps, 0.0);
+        assert_eq!(s3.right_mps, 0.0);
+
+        // Both-side discontinuity reports Overcapture once
+        w.discontinuity(WheelSide::Left);
+        w.discontinuity(WheelSide::Right);
+        let _ = w.request(4, 610_000);
+        let (_, s4) = w.response(610_000).unwrap();
+        assert_eq!(s4.status, WheelStatus::Overcapture as u32);
+        assert_eq!(s4.flags, 0);
+        assert!(s4.left_mps.is_nan() && s4.right_mps.is_nan());
     }
 
     #[test]
