@@ -1,6 +1,8 @@
 //! Bare-metal STM32F103 USART2 (PA2/PA3, rear-left) & USART3 (PB10/PB11, rear-right)
 //! 9600-8-N-1 polled UART driver for dual SR04T-A1 ultrasonic sensors.
-use crate::board::{GPIOA_BASE, GPIOB_BASE, RCC_BASE, USART2_BASE, USART3_BASE, modify, read, write};
+use crate::board::{
+    GPIOA_BASE, GPIOB_BASE, RCC_BASE, USART2_BASE, USART3_BASE, modify, read, write,
+};
 use wheel_contract::ultrasonic::UltrasonicSide;
 
 /// APB1 = 36 MHz, 9600 bps -> USARTDIV = 36_000_000 / (16 * 9600) = 234.375 -> BRR = 0x0EA6 (3750).

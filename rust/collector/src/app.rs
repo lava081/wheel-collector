@@ -179,7 +179,8 @@ impl Collector {
                 }
             }
             HostCommand::UltrasonicCtrl(header, req) => {
-                self.ultrasonic.set_control(header.seq, req.enabled != 0, req.period_ms, now_us);
+                self.ultrasonic
+                    .set_control(header.seq, req.enabled != 0, req.period_ms, now_us);
             }
             HostCommand::Boot(header) => {
                 if !self.boot.accept(header.seq, (now_us / 1000) as u32) {
