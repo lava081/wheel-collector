@@ -64,9 +64,7 @@ impl FrameParser {
         for i in 1..4 {
             if self.buf[i] == 0xFF {
                 let rem = 4 - i;
-                for j in 0..rem {
-                    self.buf[j] = self.buf[i + j];
-                }
+                self.buf.copy_within(i..4, 0);
                 self.len = rem;
                 break;
             }

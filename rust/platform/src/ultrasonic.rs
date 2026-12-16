@@ -27,19 +27,11 @@ pub(crate) unsafe fn init() {
         modify(0x4001_0004, (1 << 3) | (3 << 4), 0);
 
         // PA2 (USART2_TX): AF push-pull 2 MHz (0xA); PA3 (USART2_RX): input pull-up (0x8 + ODR=1).
-        modify(
-            GPIOA_BASE,
-            (0x0f << 8) | (0x0f << 12),
-            (0x0a << 8) | (0x08 << 12),
-        );
+        modify(GPIOA_BASE, (0x0f << 8) | (0x0f << 12), (0x0a << 8) | (0x08 << 12));
         write(GPIOA_BASE + 0x10, 1 << 3); // PA3 pull-up via BSRR
 
         // PB10 (USART3_TX): AF push-pull 2 MHz (0xA); PB11 (USART3_RX): input pull-up (0x8 + ODR=1).
-        modify(
-            GPIOB_BASE + 0x04,
-            (0x0f << 8) | (0x0f << 12),
-            (0x0a << 8) | (0x08 << 12),
-        );
+        modify(GPIOB_BASE + 0x04, (0x0f << 8) | (0x0f << 12), (0x0a << 8) | (0x08 << 12));
         write(GPIOB_BASE + 0x10, 1 << 11); // PB11 pull-up via BSRR
 
         // Enable & reset USART2 (bit 17) and USART3 (bit 18) on APB1.

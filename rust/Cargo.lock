@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "wheel-app-a"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
@@ -261,7 +261,7 @@ dependencies = [
 
 [[package]]
 name = "wheel-boot"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
@@ -271,7 +271,7 @@ dependencies = [
 
 [[package]]
 name = "wheel-collector"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "wheel-contract",
  "wheel-proto",
@@ -279,11 +279,11 @@ dependencies = [
 
 [[package]]
 name = "wheel-contract"
-version = "2.4.0"
+version = "2.5.0"
 
 [[package]]
 name = "wheel-platform"
-version = "2.4.0"
+version = "2.5.0"
 dependencies = [
  "cortex-m",
  "cortex-m-rt",
@@ -296,4 +296,4 @@ dependencies = [
 
 [[package]]
 name = "wheel-proto"
-version = "2.4.0"
+version = "2.5.0"
