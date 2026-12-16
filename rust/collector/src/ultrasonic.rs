@@ -56,7 +56,8 @@ impl FrameParser {
             return None;
         }
         self.len = 0;
-        let sum = self.buf[0].wrapping_add(self.buf[1]).wrapping_add(self.buf[2]);
+        let sum = self.buf[0].wrapping_add(self.buf[1]);
+        let sum = sum.wrapping_add(self.buf[2]);
         if sum == self.buf[3] {
             return Some(u16::from_be_bytes([self.buf[1], self.buf[2]]));
         }
@@ -119,7 +120,8 @@ impl Channel {
         let age_ms = (age_us / 1000).min(u32::MAX as u64) as u32;
         let in_range = (MIN_RANGE_MM..=MAX_RANGE_MM).contains(&self.last_mm);
         let valid = age_us <= STALE_READING_US && in_range;
-        (if valid { u32::from(self.last_mm) } else { 0 }, age_ms, valid)
+        let mm = if valid { u32::from(self.last_mm) } else { 0 };
+        (mm, age_ms, valid)
     }
 }
 
