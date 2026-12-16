@@ -8,6 +8,7 @@ use crate::{
     },
     entropy,
     power_adc::PowerAdc,
+    ultrasonic,
     usb_cdc::{self, UsbCdc},
 };
 use core::{
@@ -17,6 +18,7 @@ use core::{
 use stm32_metapac::{Interrupt, interrupt};
 use wheel_contract::{
     power::{PowerRaw, PowerStartError},
+    ultrasonic::UltrasonicSide,
     wheel::PulseEvent,
 };
 
@@ -125,6 +127,7 @@ impl Board {
         let cdc = usb_cdc::init()?;
         unsafe {
             init_wheel_timers(&mut core.NVIC);
+            ultrasonic::init();
         }
         Ok(Self {
             cdc,
@@ -185,6 +188,14 @@ impl Board {
 
     pub fn poll_power_sample(&mut self, now_us: u64) -> Option<PowerRaw> {
         self.power.poll(now_us)
+    }
+
+    pub fn read_ultrasonic_byte(&mut self, side: UltrasonicSide) -> Option<Result<u8, ()>> {
+        unsafe { ultrasonic::read_byte(side) }
+    }
+
+    pub fn send_ultrasonic_trigger(&mut self, side: UltrasonicSide) {
+        unsafe { ultrasonic::send_trigger(side) }
     }
 
     pub fn reset_to_boot(&mut self) -> ! {

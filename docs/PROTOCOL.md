@@ -34,15 +34,18 @@ COBS( [4 B Header <BBH>] + [N B Protobuf payload] + [4 B CRC-32C LE] ) + 0x00
 | Kind ID | Message | Direction | Payload Fields (`proto2 required`) | Typical / Max Wire |
 | --- | --- | --- | --- | --- |
 | `24` | `HELLO_REQ` | `Host -> MCU` | Empty (`0 B`) | `10 B` / `10 B` |
-| `1` | `HELLO` | `MCU -> Host` | `1: version (ascii16, CARGO_PKG_VERSION)`, `2: capabilities (u32 = 0x1F)` | `~19 B` / `34 B` |
+| `1` | `HELLO` | `MCU -> Host` | `1: version (ascii16, CARGO_PKG_VERSION)`, `2: capabilities (u32 = 0x3F)` | `~19 B` / `34 B` |
 | `20` | `POWER_SAMPLE_REQ` | `Host -> MCU` | Empty (`0 B`) | `10 B` / `10 B` |
 | `21` | `POWER_SAMPLE` | `MCU -> Host` | `1: status (u8)`, `2: sample_tick_us (u64)`, `3: input_voltage_v (f32)`, `4: vdda_mv (u16)`, `5: resolution_bits (u8 = 12)` | `~27 B` / `36 B` |
 | `22` | `WHEEL_SAMPLE_REQ` | `Host -> MCU` | Empty (`0 B`) | `10 B` / `10 B` |
 | `23` | `WHEEL_SAMPLE` | `MCU -> Host` | `1: status (u8)`, `2: sample_tick_us (u64)`, `3: left_mps (f32)`, `4: right_mps (f32)`, `5: left_pulse_count (u32)`, `6: right_pulse_count (u32)`, `7: left_age_ms (u32)`, `8: right_age_ms (u32)`, `9: flags (u8, 0..7)` | `~39 B` / `59 B` |
+| `25` | `ULTRASONIC_CTRL_REQ` | `Host -> MCU` | `1: enabled (u8 0..1)`, `2: period_ms (u16 0..1000, 0=160ms)` | `14 B` / `16 B` |
+| `26` | `ULTRASONIC_CTRL_ACK` | `MCU -> Host` | `1: enabled (u8)`, `2: period_ms (u16)`, `3: flags (u8 0..15)` | `15 B` / `18 B` |
+| `27` | `ULTRASONIC_SAMPLE` | `MCU -> Host` | `1: status (u8)`, `2: sample_tick_us (u64)`, `3: left_mm (u16)`, `4: right_mm (u16)`, `5: left_age_ms (u32)`, `6: right_age_ms (u32)`, `7: flags (u8 0..63)` | `~30 B` / `49 B` |
 | `249` | `BOOT_ENTER_REQ` | `Host -> MCU` | Empty (`0 B`) | `10 B` / `10 B` |
 | `250` | `BOOT_ENTER_ACK` | `MCU -> Host` | `1: status (u8 = 0 ACCEPTED)` | `12 B` / `12 B` |
 
-- **`HELLO.capabilities` (`0x1F`)**: `bit0=host_rx`, `bit1=collector_only`, `bit2=on_demand_power`, `bit3=periodic_wheel_100hz`, `bit4=on_demand_hello`.
+- **`HELLO.capabilities` (`0x3F`)**: `bit0=host_rx`, `bit1=collector_only`, `bit2=on_demand_power`, `bit3=periodic_wheel_100hz`, `bit4=on_demand_hello`, `bit5=ultrasonic_dual_rear` (`USART2` `PA2/PA3` rear-left + `USART3` `PB10/PB11` rear-right SR04T-A1 `9600-8-N-1`, silent startup probe, host-gated alternating trigger).
 - **`WHEEL_SAMPLE.flags` (`0..7`)**: `bit0 (1) = left_valid`, `bit1 (2) = right_valid`, `bit2 (4) = direction_mismatch`.
 - **NaN Discipline**: only `status == 0 (OK)` qualifies finite `input_voltage_v` / `left_mps` / `right_mps`; non-OK status carries IEEE-754 `NaN` and never masquerades as `0.0`.
 

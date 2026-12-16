@@ -3,6 +3,7 @@
 
 pub mod power;
 pub mod runtime;
+pub mod ultrasonic;
 pub mod wheel;
 
 /// Unified USB CDC-ACM device identity shared across Boot and APP_A on all flashed

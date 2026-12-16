@@ -2,11 +2,13 @@
 use crate::{
     power::Power,
     runtime::{self, ActiveTx, Completion, TxFrame, TxQueue},
+    ultrasonic::Ultrasonic,
     wheel::Wheel,
 };
 use wheel_contract::{
     power::{PowerRaw, PowerStartError},
     runtime::BootEnter,
+    ultrasonic::UltrasonicSide,
     wheel::{PulseEvent, WheelSide},
 };
 use wheel_proto::{
@@ -33,13 +35,16 @@ const _: () = {
     }
 };
 
-/// bit0=host_rx, bit1=collector_only, bit2=on_demand_power(kind 20), bit3=periodic_wheel_100hz(kind 23, on-demand kind 22 compatible), bit4=on_demand_hello(kind 24).
-pub const CAPABILITIES: u32 = 0x1F;
+/// bit0=host_rx, bit1=collector_only, bit2=on_demand_power(kind 20),
+/// bit3=periodic_wheel_100hz(kind 23, on-demand kind 22 compatible),
+/// bit4=on_demand_hello(kind 24), bit5=ultrasonic_dual_rear(kinds 25..27).
+pub const CAPABILITIES: u32 = 0x3F;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Input {
     Host,
     Wheel(WheelSide),
+    Ultrasonic(UltrasonicSide),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -55,6 +60,7 @@ enum HostCommand {
     Hello(envelope::Header),
     Power(envelope::Header),
     Wheel(envelope::Header),
+    UltrasonicCtrl(envelope::Header, pb::UltrasonicCtrlReq),
     Boot(envelope::Header),
     Unknown,
 }
@@ -74,6 +80,10 @@ impl HostCommand {
                 let _ = pb::WheelSampleReq::decode(payload)?;
                 Self::Wheel(header)
             }
+            pb::UltrasonicCtrlReq::KIND => {
+                let req = pb::UltrasonicCtrlReq::decode(payload)?;
+                Self::UltrasonicCtrl(header, req)
+            }
             pb::BootEnterReq::KIND => {
                 let _ = pb::BootEnterReq::decode(payload)?;
                 Self::Boot(header)
@@ -91,6 +101,7 @@ pub struct Collector {
     pending_hello_seq: Option<u16>,
     power: Power,
     wheel: Wheel,
+    ultrasonic: Ultrasonic,
     pub stats: Stats,
 }
 
@@ -104,6 +115,7 @@ impl Collector {
             pending_hello_seq: None,
             power: Power::new(),
             wheel: Wheel::new(),
+            ultrasonic: Ultrasonic::new(now_us),
             stats: Stats::default(),
         }
     }
@@ -112,17 +124,27 @@ impl Collector {
         self.wheel.feed_pulse(side, event);
     }
 
+    pub fn feed_ultrasonic(&mut self, side: UltrasonicSide, byte: u8, now_us: u64) {
+        self.ultrasonic.feed_byte(side, byte, now_us);
+    }
+
+    pub fn take_ultrasonic_trigger(&mut self, now_us: u64) -> Option<UltrasonicSide> {
+        self.ultrasonic.take_trigger(now_us)
+    }
+
     pub fn discontinuity(&mut self, input: Input, now_us: u64) {
         self.stats.rx_overrun = self.stats.rx_overrun.wrapping_add(1);
         match input {
             Input::Host => {
                 self.host_rx.discontinuity();
                 self.wheel.reset_stream();
+                self.ultrasonic.reset_stream();
                 if let Some(Completion::Boot(ack)) = self.tx.clear() {
                     self.boot.completed(ack, (now_us / 1000) as u32, false);
                 }
             }
             Input::Wheel(side) => self.wheel.discontinuity(side),
+            Input::Ultrasonic(side) => self.ultrasonic.discontinuity(side),
         }
     }
 
@@ -155,6 +177,10 @@ impl Collector {
                 if let Some((seq, immediate)) = self.wheel.request(header.seq, now_us) {
                     let _ = self.queue_wheel(seq, &immediate);
                 }
+            }
+            HostCommand::UltrasonicCtrl(header, req) => {
+                self.ultrasonic
+                    .set_control(header.seq, req.enabled != 0, req.period_ms, now_us);
             }
             HostCommand::Boot(header) => {
                 if !self.boot.accept(header.seq, (now_us / 1000) as u32) {
@@ -224,12 +250,33 @@ impl Collector {
                 Err(runtime::Error::Full) => {}
             }
         }
+        if let Some((seq, ack)) = self.ultrasonic.take_ack() {
+            if host_connected {
+                match self.enqueue_msg(seq, &ack, Completion::Ordinary) {
+                    Ok(()) => {}
+                    Err(runtime::Error::Full) => self.ultrasonic.restore_ack(seq, ack),
+                    Err(runtime::Error::Payload(_) | runtime::Error::Wire(_)) => {
+                        self.stats.report_invalid = self.stats.report_invalid.wrapping_add(1);
+                    }
+                }
+            } else {
+                self.ultrasonic.restore_ack(seq, ack);
+            }
+        }
         if !host_connected {
             self.wheel.reset_stream();
-        } else if self.tx.has_spare_for_stream()
-            && let Some((seq, sample)) = self.wheel.periodic_sample(now_us, true)
-        {
-            let _ = self.queue_wheel(seq, &sample);
+            self.ultrasonic.reset_stream();
+        } else {
+            if self.tx.has_spare_for_stream()
+                && let Some((seq, sample)) = self.wheel.periodic_sample(now_us, true)
+            {
+                let _ = self.queue_wheel(seq, &sample);
+            }
+            if self.tx.has_spare_for_stream()
+                && let Some((seq, sample)) = self.ultrasonic.periodic_sample(now_us, true)
+            {
+                let _ = self.queue_ultrasonic(seq, &sample);
+            }
         }
     }
 
@@ -255,6 +302,21 @@ impl Collector {
     }
 
     fn queue_wheel(&mut self, seq: u16, msg: &pb::WheelSample) -> Result<(), runtime::Error> {
+        let res = self.enqueue_msg(seq, msg, Completion::Ordinary);
+        if matches!(
+            res,
+            Err(runtime::Error::Payload(_) | runtime::Error::Wire(_))
+        ) {
+            self.stats.report_invalid = self.stats.report_invalid.wrapping_add(1);
+        }
+        res
+    }
+
+    fn queue_ultrasonic(
+        &mut self,
+        seq: u16,
+        msg: &pb::UltrasonicSample,
+    ) -> Result<(), runtime::Error> {
         let res = self.enqueue_msg(seq, msg, Completion::Ordinary);
         if matches!(
             res,

@@ -25,10 +25,20 @@ KIND_POWER_SAMPLE = 21
 KIND_WHEEL_SAMPLE_REQ = 22
 KIND_WHEEL_SAMPLE = 23
 KIND_HELLO_REQ = 24
+KIND_ULTRASONIC_CTRL_REQ = 25
+KIND_ULTRASONIC_CTRL_ACK = 26
+KIND_ULTRASONIC_SAMPLE = 27
 
 WHEEL_FLAG_LEFT_VALID = 0x01
 WHEEL_FLAG_RIGHT_VALID = 0x02
 WHEEL_FLAG_DIRECTION_MISMATCH = 0x04
+
+US_FLAG_LEFT_VALID = 0x01
+US_FLAG_RIGHT_VALID = 0x02
+US_FLAG_LEFT_DETECTED = 0x04
+US_FLAG_RIGHT_DETECTED = 0x08
+US_FLAG_INIT_DONE = 0x10
+US_FLAG_ENABLED = 0x20
 
 
 def read_varint(buf: bytes, pos: int) -> tuple[int, int]:
@@ -116,9 +126,59 @@ def decode_wheel_sample(payload: bytes) -> dict[str, Any]:
     }
 
 
-def encode_req(kind: int, seq: int) -> bytes:
-    hdr = struct.pack("<BBH", WIRE_VERSION, kind, seq & 0xFFFF)
+def encode_varint(val: int) -> bytes:
+    out = bytearray()
+    while True:
+        b = val & 0x7F
+        val >>= 7
+        if val:
+            out.append(b | 0x80)
+        else:
+            out.append(b)
+            return bytes(out)
+
+
+def encode_req(kind: int, seq: int, payload: bytes = b"") -> bytes:
+    hdr = struct.pack("<BBH", WIRE_VERSION, kind, seq & 0xFFFF) + payload
     return cobs_encode(hdr + struct.pack("<I", crc32c(hdr)))
+
+
+def encode_ultrasonic_ctrl_req(seq: int, enabled: bool, period_ms: int = 0) -> bytes:
+    payload = b"\x08" + encode_varint(1 if enabled else 0) + b"\x10" + encode_varint(period_ms)
+    return encode_req(KIND_ULTRASONIC_CTRL_REQ, seq, payload)
+
+
+def decode_ultrasonic_ctrl_ack(payload: bytes) -> dict[str, Any]:
+    f = decode_pb_fields(payload)
+    flags = int(f[3][1])
+    return {
+        "enabled": bool(f[1][1]),
+        "period_ms": int(f[2][1]),
+        "flags": flags,
+        "init_done": bool(flags & 0x01),
+        "left_detected": bool(flags & 0x02),
+        "right_detected": bool(flags & 0x04),
+    }
+
+
+def decode_ultrasonic_sample(payload: bytes) -> dict[str, Any]:
+    f = decode_pb_fields(payload)
+    flags = int(f[7][1])
+    return {
+        "status": int(f[1][1]),
+        "sample_tick_us": int(f[2][1]),
+        "left_mm": int(f[3][1]),
+        "right_mm": int(f[4][1]),
+        "left_age_ms": int(f[5][1]),
+        "right_age_ms": int(f[6][1]),
+        "flags": flags,
+        "left_valid": bool(flags & US_FLAG_LEFT_VALID),
+        "right_valid": bool(flags & US_FLAG_RIGHT_VALID),
+        "left_detected": bool(flags & US_FLAG_LEFT_DETECTED),
+        "right_detected": bool(flags & US_FLAG_RIGHT_DETECTED),
+        "init_done": bool(flags & US_FLAG_INIT_DONE),
+        "enabled": bool(flags & US_FLAG_ENABLED),
+    }
 
 
 def decode_frame(enc: bytes) -> tuple[int, int, bytes] | None:
@@ -144,9 +204,13 @@ def run_self_test() -> int:
         assert len(frame) == 10 and frame.endswith(b"\x00") and b"\x00" not in frame[:-1]
         parsed = decode_frame(frame[:-1])
         assert parsed == (req_kind, seq, b"")
-    hello_pb = b"\x0a\x052.4.0\x10\x1f"
+    hello_pb = b"\x0a\x052.5.0\x10\x3f"
     hello = decode_hello(hello_pb)
-    assert hello == {"version": "2.4.0", "capabilities": 0x1F}
+    assert hello == {"version": "2.5.0", "capabilities": 0x3F}
+    ctrl_frame = encode_ultrasonic_ctrl_req(9, True, 160)
+    assert len(ctrl_frame) <= 64 and ctrl_frame.endswith(b"\x00")
+    parsed_ctrl = decode_frame(ctrl_frame[:-1])
+    assert parsed_ctrl is not None and parsed_ctrl[0] == KIND_ULTRASONIC_CTRL_REQ and parsed_ctrl[1] == 9
     print("[wheel_query_cli:self-test] OK")
     return 0
 

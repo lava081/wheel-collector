@@ -4,7 +4,7 @@
 
 use cortex_m_rt::entry;
 use wheel_collector::{Collector, Input};
-use wheel_contract::wheel::WheelSide;
+use wheel_contract::{ultrasonic::UltrasonicSide, wheel::WheelSide};
 use wheel_platform::{board::reset_to_boot, runtime::Board};
 
 #[entry]
@@ -55,6 +55,21 @@ fn main() -> ! {
         }
 
         let now = board.now_us();
+        for side in [UltrasonicSide::Left, UltrasonicSide::Right] {
+            for _ in 0..16 {
+                match board.read_ultrasonic_byte(side) {
+                    Some(Ok(b)) => collector.feed_ultrasonic(side, b, board.now_us()),
+                    Some(Err(())) => {
+                        collector.discontinuity(Input::Ultrasonic(side), board.now_us());
+                    }
+                    None => break,
+                }
+            }
+        }
+        if let Some(side) = collector.take_ultrasonic_trigger(now) {
+            board.send_ultrasonic_trigger(side);
+        }
+
         if let Some(sample) = board.poll_power_sample(now) {
             collector.power_completed(sample, board.now_us());
         }

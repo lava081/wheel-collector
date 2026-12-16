@@ -13,5 +13,7 @@ pub mod entropy;
 pub mod power_adc;
 #[cfg(all(target_arch = "arm", feature = "app-hw"))]
 pub mod runtime;
+#[cfg(all(target_arch = "arm", feature = "app-hw"))]
+pub mod ultrasonic;
 #[cfg(all(target_arch = "arm", feature = "firmware"))]
 pub mod usb_cdc;

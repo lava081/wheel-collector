@@ -31,6 +31,13 @@
       "OVERCAPTURE",
       "CLOCK_ERROR",
       "SENSOR_FAULT"
+    ],
+    "ultrasonic_status": [
+      "OK",
+      "DISABLED",
+      "INITIALIZING",
+      "TIMEOUT",
+      "NO_SENSOR"
     ]
   },
   "kinds": [
@@ -56,7 +63,7 @@
       "wire_max_bytes": 34,
       "notes": [
         "On-demand firmware version and capability reply to HELLO_REQ (kind 24); fits in a single 64 B USB FS Bulk packet.",
-        "version carries CARGO_PKG_VERSION (e.g. '2.4.0'); capabilities bit0=host_rx, bit1=collector_only, bit2=on_demand_power, bit3=periodic_wheel_100hz, bit4=on_demand_hello."
+        "version carries CARGO_PKG_VERSION (e.g. '2.5.0'); capabilities bit0=host_rx, bit1=collector_only, bit2=on_demand_power, bit3=periodic_wheel_100hz, bit4=on_demand_hello, bit5=ultrasonic_dual_rear."
       ]
     },
     {
@@ -226,6 +233,135 @@
       "wire_max_bytes": 10,
       "notes": [
         "Empty-payload on-demand firmware version and capability query; returns HELLO (kind 1) echoing header seq."
+      ]
+    },
+    {
+      "id": 25,
+      "name": "ULTRASONIC_CTRL_REQ",
+      "rate_hz": 0,
+      "enabled": true,
+      "direction": "host_to_mcu",
+      "fields": [
+        {
+          "name": "enabled",
+          "type": "u8",
+          "allowed": [
+            0,
+            1
+          ]
+        },
+        {
+          "name": "period_ms",
+          "type": "u16",
+          "allowed_range": [
+            0,
+            1000
+          ]
+        }
+      ],
+      "payload_bytes": 3,
+      "protobuf_max_payload_bytes": 6,
+      "raw_bytes": 14,
+      "wire_max_bytes": 16,
+      "notes": [
+        "Host request to enable or disable rear dual SR04T-A1 ultrasonic reporting (USART2 left, USART3 right). period_ms=0 selects default 160 ms (80 ms alternating trigger per probe)."
+      ]
+    },
+    {
+      "id": 26,
+      "name": "ULTRASONIC_CTRL_ACK",
+      "rate_hz": 0,
+      "enabled": true,
+      "direction": "mcu_to_host",
+      "fields": [
+        {
+          "name": "enabled",
+          "type": "u8",
+          "allowed": [
+            0,
+            1
+          ]
+        },
+        {
+          "name": "period_ms",
+          "type": "u16",
+          "allowed_range": [
+            0,
+            1000
+          ]
+        },
+        {
+          "name": "flags",
+          "type": "u8",
+          "allowed_range": [
+            0,
+            15
+          ]
+        }
+      ],
+      "payload_bytes": 4,
+      "protobuf_max_payload_bytes": 8,
+      "raw_bytes": 16,
+      "wire_max_bytes": 18,
+      "notes": [
+        "Acknowledgement to ULTRASONIC_CTRL_REQ echoing header seq; flags: bit0(1)=init_done, bit1(2)=left_detected, bit2(4)=right_detected, bit3(8)=enabled."
+      ]
+    },
+    {
+      "id": 27,
+      "name": "ULTRASONIC_SAMPLE",
+      "rate_hz": 6,
+      "enabled": true,
+      "direction": "mcu_to_host",
+      "fields": [
+        {
+          "name": "status",
+          "type": "u8",
+          "enum": "ultrasonic_status",
+          "allowed": [
+            0,
+            1,
+            2,
+            3,
+            4
+          ]
+        },
+        {
+          "name": "sample_tick_us",
+          "type": "u64"
+        },
+        {
+          "name": "left_mm",
+          "type": "u16"
+        },
+        {
+          "name": "right_mm",
+          "type": "u16"
+        },
+        {
+          "name": "left_age_ms",
+          "type": "u32"
+        },
+        {
+          "name": "right_age_ms",
+          "type": "u32"
+        },
+        {
+          "name": "flags",
+          "type": "u8",
+          "allowed_range": [
+            0,
+            63
+          ]
+        }
+      ],
+      "payload_bytes": 22,
+      "protobuf_max_payload_bytes": 39,
+      "raw_bytes": 47,
+      "wire_max_bytes": 49,
+      "notes": [
+        "Fixed-rate rear dual SR04T-A1 ultrasonic report pushed while enabled and USB CDC host is connected; guaranteed <= 49 B wire (single 64 B USB FS Bulk packet).",
+        "flags bitmap: bit0(1)=left_valid, bit1(2)=right_valid, bit2(4)=left_detected, bit3(8)=right_detected, bit4(16)=init_done, bit5(32)=enabled."
       ]
     },
     {

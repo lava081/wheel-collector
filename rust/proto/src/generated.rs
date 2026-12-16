@@ -226,6 +226,141 @@ impl Message for HelloReq {
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UltrasonicCtrlReq {
+    pub enabled: u32,
+    pub period_ms: u32,
+}
+impl UltrasonicCtrlReq {
+    pub const KIND: u8 = 25;
+}
+impl WireMessage for UltrasonicCtrlReq { const KIND: u8 = 25; }
+impl Message for UltrasonicCtrlReq {
+    fn validate(&self) -> Result<(), Error> {
+        if ![0, 1].contains(&self.enabled) { return Err(Error::Domain); }
+        if !(0..=1000).contains(&self.period_ms) { return Err(Error::Domain); }
+        Ok(())
+    }
+    fn encode(&self, output: &mut [u8]) -> Result<usize, Error> {
+        self.validate()?;
+        let mut w = Writer::new(output);
+        w.uint(1, self.enabled as u64)?;
+        w.uint(2, self.period_ms as u64)?;
+        Ok(w.len())
+    }
+    fn decode(input: &[u8]) -> Result<Self, Error> {
+        let mut value = Self::default();
+        let mut seen = 0u64;
+        let mut r = Reader::new(input);
+        while let Some((tag, wire)) = r.next_field()? {
+            match tag {
+                1 => { if seen & 1 != 0 { return Err(Error::Duplicate); } seen |= 1; value.enabled = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; }
+                2 => { if seen & 2 != 0 { return Err(Error::Duplicate); } seen |= 2; value.period_ms = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; }
+                _ => return Err(Error::Field),
+            }
+        }
+        if seen != 3 { return Err(Error::Required); }
+        value.validate()?;
+        Ok(value)
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UltrasonicCtrlAck {
+    pub enabled: u32,
+    pub period_ms: u32,
+    pub flags: u32,
+}
+impl UltrasonicCtrlAck {
+    pub const KIND: u8 = 26;
+}
+impl WireMessage for UltrasonicCtrlAck { const KIND: u8 = 26; }
+impl Message for UltrasonicCtrlAck {
+    fn validate(&self) -> Result<(), Error> {
+        if ![0, 1].contains(&self.enabled) { return Err(Error::Domain); }
+        if !(0..=1000).contains(&self.period_ms) { return Err(Error::Domain); }
+        if !(0..=15).contains(&self.flags) { return Err(Error::Domain); }
+        Ok(())
+    }
+    fn encode(&self, output: &mut [u8]) -> Result<usize, Error> {
+        self.validate()?;
+        let mut w = Writer::new(output);
+        w.uint(1, self.enabled as u64)?;
+        w.uint(2, self.period_ms as u64)?;
+        w.uint(3, self.flags as u64)?;
+        Ok(w.len())
+    }
+    fn decode(input: &[u8]) -> Result<Self, Error> {
+        let mut value = Self::default();
+        let mut seen = 0u64;
+        let mut r = Reader::new(input);
+        while let Some((tag, wire)) = r.next_field()? {
+            match tag {
+                1 => { if seen & 1 != 0 { return Err(Error::Duplicate); } seen |= 1; value.enabled = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; }
+                2 => { if seen & 2 != 0 { return Err(Error::Duplicate); } seen |= 2; value.period_ms = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; }
+                3 => { if seen & 4 != 0 { return Err(Error::Duplicate); } seen |= 4; value.flags = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; }
+                _ => return Err(Error::Field),
+            }
+        }
+        if seen != 7 { return Err(Error::Required); }
+        value.validate()?;
+        Ok(value)
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UltrasonicSample {
+    pub status: u32,
+    pub sample_tick_us: u64,
+    pub left_mm: u32,
+    pub right_mm: u32,
+    pub left_age_ms: u32,
+    pub right_age_ms: u32,
+    pub flags: u32,
+}
+impl UltrasonicSample {
+    pub const KIND: u8 = 27;
+}
+impl WireMessage for UltrasonicSample { const KIND: u8 = 27; }
+impl Message for UltrasonicSample {
+    fn validate(&self) -> Result<(), Error> {
+        if ![0, 1, 2, 3, 4].contains(&self.status) { return Err(Error::Domain); }
+        if !(0..=65535).contains(&self.left_mm) { return Err(Error::Domain); }
+        if !(0..=65535).contains(&self.right_mm) { return Err(Error::Domain); }
+        if !(0..=63).contains(&self.flags) { return Err(Error::Domain); }
+        Ok(())
+    }
+    fn encode(&self, output: &mut [u8]) -> Result<usize, Error> {
+        self.validate()?;
+        let mut w = Writer::new(output);
+        w.uint(1, self.status as u64)?;
+        w.uint(2, self.sample_tick_us)?;
+        w.uint(3, self.left_mm as u64)?;
+        w.uint(4, self.right_mm as u64)?;
+        w.uint(5, self.left_age_ms as u64)?;
+        w.uint(6, self.right_age_ms as u64)?;
+        w.uint(7, self.flags as u64)?;
+        Ok(w.len())
+    }
+    fn decode(input: &[u8]) -> Result<Self, Error> {
+        let mut value = Self::default();
+        let mut seen = 0u64;
+        let mut r = Reader::new(input);
+        while let Some((tag, wire)) = r.next_field()? {
+            match tag {
+                1 => { if seen & 1 != 0 { return Err(Error::Duplicate); } seen |= 1; value.status = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; }
+                2 => { if seen & 2 != 0 { return Err(Error::Duplicate); } seen |= 2; value.sample_tick_us = r.uint(wire)?; }
+                3 => { if seen & 4 != 0 { return Err(Error::Duplicate); } seen |= 4; value.left_mm = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; }
+                4 => { if seen & 8 != 0 { return Err(Error::Duplicate); } seen |= 8; value.right_mm = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; }
+                5 => { if seen & 16 != 0 { return Err(Error::Duplicate); } seen |= 16; value.left_age_ms = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; }
+                6 => { if seen & 32 != 0 { return Err(Error::Duplicate); } seen |= 32; value.right_age_ms = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; }
+                7 => { if seen & 64 != 0 { return Err(Error::Duplicate); } seen |= 64; value.flags = u32::try_from(r.uint(wire)?).map_err(|_| Error::Domain)?; }
+                _ => return Err(Error::Field),
+            }
+        }
+        if seen != 127 { return Err(Error::Required); }
+        value.validate()?;
+        Ok(value)
+    }
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct BootEnterReq {
 }
 impl BootEnterReq {
